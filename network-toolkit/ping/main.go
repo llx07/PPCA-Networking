@@ -31,7 +31,7 @@ func checkSum(data []byte) uint16 {
 	return ^uint16(sum)
 }
 
-func sendICMPEchoPacket(conn *net.IPConn, identifier, seq uint16, packetSize int) error {
+func sendICMPEchoPacket(conn *net.IPConn, target *net.IPAddr, identifier, seq uint16, packetSize int) error {
 	packet := make([]byte, 8+packetSize)
 	packet[0] = 8
 	packet[1] = 0
@@ -43,7 +43,7 @@ func sendICMPEchoPacket(conn *net.IPConn, identifier, seq uint16, packetSize int
 	// check sum
 	binary.BigEndian.PutUint16(packet[2:4], checkSum(packet))
 
-	n, err := conn.Write(packet)
+	n, err := conn.WriteToIP(packet, target)
 	if err != nil {
 		return err
 	}
@@ -293,22 +293,26 @@ func main() {
 
 	hostname := flag.Arg(0)
 
-	dConn, err := net.Dial("ip4:icmp", hostname)
+	target, err := net.ResolveIPAddr("ip4", hostname)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: Dial %s failed: %v\n", hostname, err)
+		fmt.Fprintf(os.Stderr, "error: resolve %s failed: %v\n", hostname, err)
 		os.Exit(1)
 	}
-	conn := dConn.(*net.IPConn)
-	if err := ipv4.NewConn(conn).SetTTL(*ttl); err != nil {
+	conn, err := net.ListenIP("ip4:icmp", nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: listen icmp failed: %v\n", err)
+		os.Exit(1)
+	}
+	if err := ipv4.NewPacketConn(conn).SetTTL(*ttl); err != nil {
 		fmt.Fprintf(os.Stderr, "error: set ttl failed: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("PING %s (%s): %d data bytes\n", hostname, conn.RemoteAddr().String(), *packetSize)
+	fmt.Printf("PING %s (%s): %d data bytes\n", hostname, target.IP.String(), *packetSize)
 
 	identifier := uint16(os.Getpid() & 0xFFFF)
 
 	replies := make(chan echoReply, 16)
-	go recvICMPEchoPacket(conn, conn.RemoteAddr().(*net.IPAddr).IP, identifier, replies)
+	go recvICMPEchoPacket(conn, target.IP, identifier, replies)
 
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
@@ -345,7 +349,8 @@ func main() {
 			}
 			finished[rep.seq] = true
 			if rep.err != "" {
-				fmt.Printf("From %s: icmp_seq=%d %s\n", rep.from, rep.seq, rep.err)
+				fmt.Printf("%d bytes from %s: icmp_seq=%d %s\n",
+					rep.bytes, rep.from, rep.seq, rep.err)
 				if *count != 0 && len(finished) == *count {
 					return
 				}
@@ -360,7 +365,7 @@ func main() {
 			}
 		case <-sendC:
 			seq := uint16(nextSeq)
-			if err := sendICMPEchoPacket(conn, identifier, seq, *packetSize); err != nil {
+			if err := sendICMPEchoPacket(conn, target, identifier, seq, *packetSize); err != nil {
 				fmt.Fprintf(os.Stderr, "error: send packet failed %v\n", err)
 				return
 			}
