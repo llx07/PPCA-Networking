@@ -4,8 +4,10 @@ import (
 	"encoding/binary"
 	"flag"
 	"fmt"
+	"math"
 	"net"
 	"os"
+	"os/signal"
 	"time"
 )
 
@@ -49,8 +51,114 @@ func sendICMPEchoPacket(conn *net.IPConn, identifier, seq uint16, packetSize int
 	return nil
 }
 
-func recvICMPEchoPacket(conn *net.IPConn, idetifier uint16) {
+type echoReply struct {
+	seq   uint16
+	rtt   time.Duration
+	bytes int
+	ttl   int
+}
 
+type pingStats struct {
+	sent     int
+	received int
+	rtts     []time.Duration
+}
+
+func (s *pingStats) record(rtt time.Duration) {
+	s.received++
+	s.rtts = append(s.rtts, rtt)
+}
+
+func (s pingStats) print(hostname string) {
+	lost := s.sent - s.received
+	loss := 0.0
+	if s.sent > 0 {
+		loss = float64(lost) / float64(s.sent) * 100
+	}
+
+	fmt.Printf("\n--- %s ping statistics ---\n", hostname)
+	fmt.Printf("%d packets transmitted, %d packets received, %.1f%% packet loss\n", s.sent, s.received, loss)
+
+	if len(s.rtts) == 0 {
+		return
+	}
+
+	min_tts := s.rtts[0]
+	max_tts := s.rtts[0]
+	total := time.Duration(0)
+	for _, rtt := range s.rtts {
+		min_tts = min(min_tts, rtt)
+		max_tts = max(max_tts, rtt)
+		total += rtt
+	}
+
+	avg := total / time.Duration(len(s.rtts))
+	variance := 0.0
+	for _, rtt := range s.rtts {
+		delta := float64(rtt - avg)
+		variance += delta * delta
+	}
+	stddev := time.Duration(math.Sqrt(variance / float64(len(s.rtts))))
+
+	fmt.Printf("round-trip min/avg/max/stddev = %.3f/%.3f/%.3f/%.3f ms\n",
+		durationMillis(min_tts),
+		durationMillis(avg),
+		durationMillis(max_tts),
+		durationMillis(stddev),
+	)
+}
+
+func durationMillis(d time.Duration) float64 {
+	return float64(d) / float64(time.Millisecond)
+}
+
+func recvICMPEchoPacket(conn *net.IPConn, identifier uint16, replies chan<- echoReply) {
+	buf := make([]byte, 1500)
+
+	for {
+		n, err := conn.Read(buf)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: receive packet failed %v\n", err)
+			continue
+		}
+		packet := buf[:n]
+
+		var icmp []byte
+		ttl := 0
+
+		if len(packet) >= 20 && packet[0]>>4 == 4 {
+			headerLen := int(packet[0]&0x0f) * 4
+			if headerLen >= 20 && len(packet) >= headerLen+8 {
+				ttl = int(packet[8])
+				icmp = packet[headerLen:]
+			}
+		}
+
+		if len(icmp) < 16 { // packet too short
+			continue
+		}
+		if icmp[0] != 0 || icmp[1] != 0 { // ICMP error
+			continue
+		}
+		if binary.BigEndian.Uint16(icmp[4:6]) != identifier { // different identifier
+			continue
+		}
+
+		// bad sent time
+		sentAt := int64(binary.BigEndian.Uint64(icmp[8:16]))
+		if sentAt <= 0 {
+			continue
+		}
+
+		reply := echoReply{
+			seq:   binary.BigEndian.Uint16(icmp[6:8]),
+			rtt:   time.Since(time.Unix(0, sentAt)),
+			bytes: len(icmp),
+			ttl:   ttl,
+		}
+
+		replies <- reply
+	}
 }
 
 func main() {
@@ -70,8 +178,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error: count must be non negative (use 0 for infite ping)")
 		os.Exit(2)
 	}
-	if *interval <= 0 {
-		fmt.Fprintln(os.Stderr, "error: interval must be greater than 0")
+	if *interval <= 0.01 {
+		fmt.Fprintln(os.Stderr, "error: bad timing interval")
 		os.Exit(2)
 	}
 	if *packetSize < 8 {
@@ -82,6 +190,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error: timeout must be greater than 0")
 		os.Exit(2)
 	}
+	intervalDuration := time.Duration(*interval * float64(time.Second))
+	timeoutDuration := time.Duration(*timeout * float64(time.Second))
 
 	hostname := flag.Arg(0)
 	dst, err := net.ResolveIPAddr("ip4", hostname)
@@ -92,34 +202,73 @@ func main() {
 
 	conn, err := net.DialIP("ip4:icmp", nil, dst)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error: DialIP", "0.0.0.0", "failed")
+		fmt.Fprintf(os.Stderr, "error: DialIP 0.0.0.0 failed: %v\n", err)
 		os.Exit(1)
 	}
 
-	fmt.Printf("%v %v %v %v %v %v\n", hostname, *count, *interval, *packetSize, *timeout, conn)
-
-	buf := make([]byte, 100)
-	n, err := conn.Read(buf)
-	fmt.Printf("n=%v err=%v, buf=%v\n", n, err, buf)
-
-	fmt.Println("Hello docker!")
-
-	ticker := time.Tick(time.Duration(*interval * float64(time.Second)))
-	send_count := 0
-
 	identifier := uint16(os.Getpid() & 0xFFFF)
 
-	go recvICMPEchoPacket(conn, identifier)
+	replies := make(chan echoReply, 16)
+	go recvICMPEchoPacket(conn, identifier, replies)
 
-	for now := range ticker {
-		fmt.Println("Current time:", now, "package: ", send_count)
-		if err := sendICMPEchoPacket(conn, identifier, uint16(send_count), *packetSize); err != nil {
-			fmt.Printf("error: send packet failed %v\n", err)
-			os.Exit(1)
-		}
-		send_count++
-		if *count > 0 && send_count == (*count) {
-			break
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+
+	fmt.Printf("PING %s (%s): %d data bytes\n", hostname, dst.String(), *packetSize)
+
+	stats := pingStats{}
+	defer func() {
+		stats.print(hostname)
+	}()
+	nextSeq := 0
+
+	finished := make(map[uint16]bool)
+	timeouts := make(chan uint16, 16)
+
+	sendTimer := time.NewTimer(0)
+	defer sendTimer.Stop()
+	sendC := sendTimer.C
+
+	for {
+		select {
+		case <-interrupts:
+			return
+		case seq := <-timeouts:
+			if finished[seq] {
+				continue
+			}
+			finished[seq] = true
+			fmt.Printf("Request timeout for icmp_seq %d\n", seq)
+			if *count > 0 && len(finished) == *count {
+				return
+			}
+		case rep := <-replies:
+			if finished[rep.seq] {
+				continue
+			}
+			finished[rep.seq] = true
+			stats.record(rep.rtt)
+			fmt.Printf("%d bytes from %s: icmp_seq=%d ttl=%d time=%.3f ms\n",
+				rep.bytes, dst.String(), rep.seq, rep.ttl,
+				durationMillis(rep.rtt))
+			if *count != 0 && len(finished) == *count {
+				return
+			}
+		case <-sendC:
+			seq := uint16(nextSeq)
+			if err := sendICMPEchoPacket(conn, identifier, seq, *packetSize); err != nil {
+				fmt.Fprintf(os.Stderr, "error: send packet failed %v\n", err)
+			}
+			stats.sent++
+			time.AfterFunc(timeoutDuration, func() {
+				timeouts <- seq
+			})
+			nextSeq++
+			if *count != 0 && stats.sent == *count {
+				sendC = nil
+			} else {
+				sendTimer.Reset(intervalDuration)
+			}
 		}
 	}
 }
