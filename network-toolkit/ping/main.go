@@ -137,6 +137,9 @@ func recvICMPEchoPacket(conn *net.IPConn, identifier uint16, replies chan<- echo
 		if len(icmp) < 16 { // packet too short
 			continue
 		}
+		if checkSum(icmp) != 0 { // bad checksum
+			continue
+		}
 		if icmp[0] != 0 || icmp[1] != 0 { // ICMP error
 			continue
 		}
