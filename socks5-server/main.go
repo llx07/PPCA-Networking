@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strconv"
 )
 
 func process(conn net.Conn) error {
@@ -54,7 +55,7 @@ func process(conn net.Conn) error {
 		if _, err := conn.Write([]byte{0x05, 0xFF}); err != nil {
 			return fmt.Errorf("write socks5 method: %w", err)
 		}
-		return fmt.Errorf("No method acceptable")
+		return fmt.Errorf("no acceptable auth method")
 	}
 
 	// use 0x00 (NO AUTHENTICATION REQUIRED)
@@ -115,13 +116,17 @@ func process(conn net.Conn) error {
 		}
 		host = net.IP(buf[:16]).String()
 	default:
+		if _, err := conn.Write([]byte{0x05, 0x08, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); err != nil {
+			return fmt.Errorf("reply unsupported address type %w", err)
+		}
+
 		return fmt.Errorf("unsupported address type: %d", atyp)
 	}
 
 	if _, err := io.ReadFull(conn, buf[:2]); err != nil {
 		return fmt.Errorf("read socks5 port: %w", err)
 	}
-	port := fmt.Sprint(binary.BigEndian.Uint16(buf))
+	port := strconv.Itoa(int(binary.BigEndian.Uint16(buf)))
 	addr := net.JoinHostPort(host, port)
 	remConn, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -177,14 +182,15 @@ func main() {
 	port := flag.Int("port", 1080, "the port used for socks5 server")
 	flag.Parse()
 
-	addr := net.JoinHostPort("127.0.0.1", fmt.Sprint(*port))
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(*port))
 	listen, err := net.Listen("tcp", addr)
-	slog.Info("listening", "addr", addr)
 
 	if err != nil {
 		slog.Error("listen failed", "err", err)
 		return
 	}
+
+	slog.Info("listening", "addr", addr)
 	for {
 		conn, err := listen.Accept()
 		if err != nil {
@@ -192,10 +198,10 @@ func main() {
 			continue
 		}
 		slog.Info("new connection", "remote_addr", conn.RemoteAddr().String())
-		go func() {
+		go func(conn net.Conn) {
 			if err := process(conn); err != nil {
 				slog.Error("process failed", "err", err)
 			}
-		}()
+		}(conn)
 	}
 }
