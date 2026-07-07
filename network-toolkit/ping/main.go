@@ -254,7 +254,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error: count must be non negative (use 0 for infite ping)")
 		os.Exit(2)
 	}
-	if *interval <= 0.01 {
+	if *interval < 0.002 {
 		fmt.Fprintln(os.Stderr, "error: bad timing interval")
 		os.Exit(2)
 	}
@@ -262,8 +262,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error: packet size must be at least 8")
 		os.Exit(2)
 	}
-	if *timeout <= 0 {
-		fmt.Fprintln(os.Stderr, "error: timeout must be greater than 0")
+	if *timeout < 0.05 {
+		fmt.Fprintln(os.Stderr, "error: bad timeout")
 		os.Exit(2)
 	}
 	intervalDuration := time.Duration(*interval * float64(time.Second))
@@ -273,7 +273,7 @@ func main() {
 
 	dConn, err := net.Dial("ip4:icmp", hostname)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: DialIP 0.0.0.0 failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "error: Dial %s failed: %v\n", hostname, err)
 		os.Exit(1)
 	}
 	conn := dConn.(*net.IPConn)
