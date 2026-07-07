@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/signal"
 	"time"
+
+	"golang.org/x/net/ipv4"
 )
 
 func checkSum(data []byte) uint16 {
@@ -257,6 +259,7 @@ func main() {
 	interval := flag.Float64("i", 1.0, "interval")
 	packetSize := flag.Int("s", 56, "packetsize")
 	timeout := flag.Float64("t", 2.0, "timeout")
+	ttl := flag.Int("m", 64, "ttl")
 	flag.Parse()
 
 	if flag.NArg() != 1 {
@@ -281,6 +284,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error: bad timeout")
 		os.Exit(2)
 	}
+	if *ttl < 1 || *ttl > 255 {
+		fmt.Fprintln(os.Stderr, "error: ttl must be in range 1..255")
+		os.Exit(2)
+	}
 	intervalDuration := time.Duration(*interval * float64(time.Second))
 	timeoutDuration := time.Duration(*timeout * float64(time.Second))
 
@@ -292,6 +299,10 @@ func main() {
 		os.Exit(1)
 	}
 	conn := dConn.(*net.IPConn)
+	if err := ipv4.NewConn(conn).SetTTL(*ttl); err != nil {
+		fmt.Fprintf(os.Stderr, "error: set ttl failed: %v\n", err)
+		os.Exit(1)
+	}
 	fmt.Printf("PING %s (%s): %d data bytes\n", hostname, conn.RemoteAddr().String(), *packetSize)
 
 	identifier := uint16(os.Getpid() & 0xFFFF)
