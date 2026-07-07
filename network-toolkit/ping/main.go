@@ -38,7 +38,9 @@ func sendICMPEchoPacket(conn *net.IPConn, target *net.IPAddr, identifier, seq ui
 	binary.BigEndian.PutUint16(packet[4:6], identifier)
 	binary.BigEndian.PutUint16(packet[6:8], seq)
 
-	binary.BigEndian.PutUint64(packet[8:16], uint64(time.Now().UnixNano()))
+	if packetSize >= 8 {
+		binary.BigEndian.PutUint64(packet[8:16], uint64(time.Now().UnixNano()))
+	}
 
 	// check sum
 	binary.BigEndian.PutUint16(packet[2:4], checkSum(packet))
@@ -65,12 +67,29 @@ type echoReply struct {
 type pingStats struct {
 	sent     int
 	received int
-	rtts     []time.Duration
+	rttCount int
+	minRTT   time.Duration
+	maxRTT   time.Duration
+	sumRTT   time.Duration
+	sumSqRTT float64
 }
 
 func (s *pingStats) record(rtt time.Duration) {
 	s.received++
-	s.rtts = append(s.rtts, rtt)
+	if rtt <= 0 {
+		return
+	}
+	s.rttCount++
+	if s.rttCount == 1 {
+		s.minRTT = rtt
+		s.maxRTT = rtt
+	} else {
+		s.minRTT = min(s.minRTT, rtt)
+		s.maxRTT = max(s.maxRTT, rtt)
+	}
+	s.sumRTT += rtt
+	ms := durationMillis(rtt)
+	s.sumSqRTT += ms * ms
 }
 
 func (s pingStats) print(hostname string) {
@@ -83,32 +102,23 @@ func (s pingStats) print(hostname string) {
 	fmt.Printf("\n--- %s ping statistics ---\n", hostname)
 	fmt.Printf("%d packets transmitted, %d packets received, %.1f%% packet loss\n", s.sent, s.received, loss)
 
-	if len(s.rtts) == 0 {
+	if s.rttCount == 0 {
 		return
 	}
 
-	min_tts := s.rtts[0]
-	max_tts := s.rtts[0]
-	total := time.Duration(0)
-	for _, rtt := range s.rtts {
-		min_tts = min(min_tts, rtt)
-		max_tts = max(max_tts, rtt)
-		total += rtt
+	avg := s.sumRTT / time.Duration(s.rttCount)
+	avgMs := durationMillis(avg)
+	variance := s.sumSqRTT/float64(s.rttCount) - avgMs*avgMs
+	if variance < 0 {
+		variance = 0
 	}
-
-	avg := total / time.Duration(len(s.rtts))
-	variance := 0.0
-	for _, rtt := range s.rtts {
-		delta := float64(rtt - avg)
-		variance += delta * delta
-	}
-	stddev := time.Duration(math.Sqrt(variance / float64(len(s.rtts))))
+	stddevMs := math.Sqrt(variance)
 
 	fmt.Printf("round-trip min/avg/max/stddev = %.3f/%.3f/%.3f/%.3f ms\n",
-		durationMillis(min_tts),
+		durationMillis(s.minRTT),
 		durationMillis(avg),
-		durationMillis(max_tts),
-		durationMillis(stddev),
+		durationMillis(s.maxRTT),
+		stddevMs,
 	)
 }
 
@@ -148,8 +158,6 @@ func icmpErrorMessage(typ, code byte) string {
 			return "Parameter problem"
 		case 1:
 			return "Missing required option"
-		case 2:
-			return "Bad length"
 		default:
 			return fmt.Sprintf("Parameter Problem: code %d", code)
 		}
@@ -183,7 +191,7 @@ func recvICMPEchoPacket(conn *net.IPConn, targetIP net.IP, identifier uint16, re
 			}
 		}
 
-		if len(icmp) < 16 { // packet too short
+		if len(icmp) < 8 { // packet too short
 			continue
 		}
 		if checkSum(icmp) != 0 { // bad checksum
@@ -235,6 +243,16 @@ func recvICMPEchoPacket(conn *net.IPConn, targetIP net.IP, identifier uint16, re
 			continue
 		}
 
+		if len(icmp) < 16 {
+			replies <- echoReply{
+				seq:   seq,
+				bytes: len(icmp),
+				ttl:   ttl,
+				from:  from,
+			}
+			continue
+		}
+
 		// bad sent time
 		sentAt := int64(binary.BigEndian.Uint64(icmp[8:16]))
 		if sentAt <= 0 {
@@ -276,8 +294,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error: bad timing interval")
 		os.Exit(2)
 	}
-	if *packetSize < 8 {
-		fmt.Fprintln(os.Stderr, "error: packet size must be at least 8")
+	if *packetSize < 0 {
+		fmt.Fprintln(os.Stderr, "error: packet size must be non negative")
 		os.Exit(2)
 	}
 	if *timeout < 0.05 {
@@ -357,9 +375,14 @@ func main() {
 				continue
 			}
 			stats.record(rep.rtt)
-			fmt.Printf("%d bytes from %s: icmp_seq=%d ttl=%d time=%.3f ms\n",
-				rep.bytes, rep.from, rep.seq, rep.ttl,
-				durationMillis(rep.rtt))
+			if rep.rtt > 0 {
+				fmt.Printf("%d bytes from %s: icmp_seq=%d ttl=%d time=%.3f ms\n",
+					rep.bytes, rep.from, rep.seq, rep.ttl,
+					durationMillis(rep.rtt))
+			} else {
+				fmt.Printf("%d bytes from %s: icmp_seq=%d ttl=%d\n",
+					rep.bytes, rep.from, rep.seq, rep.ttl)
+			}
 			if *count != 0 && len(finished) == *count {
 				return
 			}
