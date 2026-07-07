@@ -56,6 +56,8 @@ type echoReply struct {
 	rtt   time.Duration
 	bytes int
 	ttl   int
+	from  string
+	err   string
 }
 
 type pingStats struct {
@@ -112,6 +114,37 @@ func durationMillis(d time.Duration) float64 {
 	return float64(d) / float64(time.Millisecond)
 }
 
+func icmpErrorMessage(typ, code byte) string {
+	switch typ {
+	case 3:
+		switch code {
+		case 0:
+			return "Destination Network Unreachable"
+		case 1:
+			return "Destination Host Unreachable"
+		case 2:
+			return "Destination Protocol Unreachable"
+		case 3:
+			return "Destination Port Unreachable"
+		case 4:
+			return "Fragmentation Needed"
+		default:
+			return fmt.Sprintf("Destination Unreachable: code %d", code)
+		}
+	case 11:
+		switch code {
+		case 0:
+			return "Time to live exceeded"
+		case 1:
+			return "Fragment reassembly time exceeded"
+		default:
+			return fmt.Sprintf("Time Exceeded: code %d", code)
+		}
+	default:
+		return fmt.Sprintf("ICMP type %d code %d", typ, code)
+	}
+}
+
 func recvICMPEchoPacket(conn *net.IPConn, identifier uint16, replies chan<- echoReply) {
 	buf := make([]byte, 1500)
 
@@ -122,6 +155,7 @@ func recvICMPEchoPacket(conn *net.IPConn, identifier uint16, replies chan<- echo
 			continue
 		}
 		packet := buf[:n]
+		from := ""
 
 		var icmp []byte
 		ttl := 0
@@ -130,6 +164,7 @@ func recvICMPEchoPacket(conn *net.IPConn, identifier uint16, replies chan<- echo
 			headerLen := int(packet[0]&0x0f) * 4
 			if headerLen >= 20 && len(packet) >= headerLen+8 {
 				ttl = int(packet[8])
+				from = net.IP(packet[12:16]).String()
 				icmp = packet[headerLen:]
 			}
 		}
@@ -140,10 +175,46 @@ func recvICMPEchoPacket(conn *net.IPConn, identifier uint16, replies chan<- echo
 		if checkSum(icmp) != 0 { // bad checksum
 			continue
 		}
-		if icmp[0] != 0 || icmp[1] != 0 { // ICMP error
+
+		icmpBytes := len(icmp)
+		icmpErr := ""
+		if icmp[0] == 3 || icmp[0] == 11 {
+			icmpErr = icmpErrorMessage(icmp[0], icmp[1])
+			if len(icmp) < 8+20+8 {
+				continue
+			}
+
+			innerIP := icmp[8:]
+			if innerIP[0]>>4 != 4 {
+				continue
+			}
+			innerHeaderLen := int(innerIP[0]&0x0f) * 4
+			if innerHeaderLen < 20 || len(innerIP) < innerHeaderLen+8 {
+				continue
+			}
+
+			// only icmp[:8] is valid
+			icmp = innerIP[innerHeaderLen:]
+			if icmp[0] != 8 || icmp[1] != 0 { // not original echo request
+				continue
+			}
+		} else if icmp[0] != 0 || icmp[1] != 0 { // not echo reply
 			continue
 		}
+
 		if binary.BigEndian.Uint16(icmp[4:6]) != identifier { // different identifier
+			continue
+		}
+		seq := binary.BigEndian.Uint16(icmp[6:8])
+
+		if icmpErr != "" {
+			replies <- echoReply{
+				seq:   seq,
+				bytes: icmpBytes,
+				ttl:   ttl,
+				from:  from,
+				err:   icmpErr,
+			}
 			continue
 		}
 
@@ -154,7 +225,7 @@ func recvICMPEchoPacket(conn *net.IPConn, identifier uint16, replies chan<- echo
 		}
 
 		reply := echoReply{
-			seq:   binary.BigEndian.Uint16(icmp[6:8]),
+			seq:   seq,
 			rtt:   time.Since(time.Unix(0, sentAt)),
 			bytes: len(icmp),
 			ttl:   ttl,
@@ -250,9 +321,20 @@ func main() {
 				continue
 			}
 			finished[rep.seq] = true
+			from := rep.from
+			if from == "" {
+				from = dst.String()
+			}
+			if rep.err != "" {
+				fmt.Printf("From %s: icmp_seq=%d %s\n", from, rep.seq, rep.err)
+				if *count != 0 && len(finished) == *count {
+					return
+				}
+				continue
+			}
 			stats.record(rep.rtt)
 			fmt.Printf("%d bytes from %s: icmp_seq=%d ttl=%d time=%.3f ms\n",
-				rep.bytes, dst.String(), rep.seq, rep.ttl,
+				rep.bytes, from, rep.seq, rep.ttl,
 				durationMillis(rep.rtt))
 			if *count != 0 && len(finished) == *count {
 				return
