@@ -194,9 +194,6 @@ func recvICMPEchoPacket(conn *net.IPConn, targetIP net.IP, identifier uint16, re
 		if len(icmp) < 8 { // packet too short
 			continue
 		}
-		if checkSum(icmp) != 0 { // bad checksum
-			continue
-		}
 
 		icmpBytes := len(icmp)
 		icmpErr := ""
@@ -224,6 +221,8 @@ func recvICMPEchoPacket(conn *net.IPConn, targetIP net.IP, identifier uint16, re
 				continue
 			}
 		} else if icmp[0] != 0 || icmp[1] != 0 { // not echo reply
+			continue
+		} else if checkSum(icmp) != 0 {
 			continue
 		}
 
