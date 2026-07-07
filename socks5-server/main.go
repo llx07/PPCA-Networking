@@ -45,6 +45,7 @@ func process(conn net.Conn) error {
 		return fmt.Errorf("write socks5 method: %w", err)
 	}
 
+	// todo check VER and RSV
 	if _, err := io.ReadFull(conn, buf[:4]); err != nil {
 		return fmt.Errorf("read socks5 auth methods: %w", err)
 	}
@@ -87,8 +88,13 @@ func process(conn net.Conn) error {
 	remConn, err := net.Dial("tcp", addr)
 	if err != nil {
 		// TODO give error message back to client
+		if _, err := conn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); err != nil {
+			return fmt.Errorf("reply connection falure %w", err)
+		}
 		return fmt.Errorf("dial %s: %w", addr, err)
 	}
+
+	defer remConn.Close()
 
 	//  6.  Replies
 	//  +----+-----+-------+------+----------+----------+
@@ -98,31 +104,39 @@ func process(conn net.Conn) error {
 	//  +----+-----+-------+------+----------+----------+
 
 	reply := []byte{0x05, 0x00, 0x00}
-	tcpAddr, ok := conn.LocalAddr().(*net.TCPAddr)
+	tcpAddr, ok := remConn.LocalAddr().(*net.TCPAddr)
 	if !ok {
 		return fmt.Errorf("not TCP address %s", conn.LocalAddr().String())
 	}
 	if tcpAddr.IP.To4() != nil { // IPv4
 		reply = append(reply, 0x01)
-		reply = append(reply, tcpAddr.IP...)
-		binary.BigEndian.AppendUint16(reply, uint16(tcpAddr.Port))
+		reply = append(reply, tcpAddr.IP.To4()...)
+		reply = binary.BigEndian.AppendUint16(reply, uint16(tcpAddr.Port))
 	} else { // IPv6
 		reply = append(reply, 0x04)
-		reply = append(reply, tcpAddr.IP...)
-		binary.BigEndian.AppendUint16(reply, uint16(tcpAddr.Port))
+		reply = append(reply, tcpAddr.IP.To16()...)
+		reply = binary.BigEndian.AppendUint16(reply, uint16(tcpAddr.Port))
 	}
 
 	if _, err := conn.Write(reply); err != nil {
 		return fmt.Errorf("reply connection success %w", err)
 	}
 
-	go io.Copy(conn, remConn)
-	go io.Copy(remConn, conn)
-
+	errCh := make(chan error, 2)
+	go func() {
+		_, err := io.Copy(conn, remConn)
+		errCh <- err
+	}()
+	go func() {
+		_, err := io.Copy(remConn, conn)
+		errCh <- err
+	}()
+	<-errCh
 	return nil
 }
 
 func main() {
+	// todo feat: add custom port support
 	listen, err := net.Listen("tcp", "127.0.0.1:1080")
 	fmt.Println("listening on 127.0.0.1:1080")
 
