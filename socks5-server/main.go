@@ -136,9 +136,12 @@ func process(conn net.Conn) error {
 }
 
 func main() {
-	// todo feat: add custom port support
-	listen, err := net.Listen("tcp", "127.0.0.1:1080")
-	fmt.Println("listening on 127.0.0.1:1080")
+	port := flag.Int("port", 1080, "the port used for socks5 server")
+	flag.Parse()
+
+	addr := net.JoinHostPort("127.0.0.1", fmt.Sprint(*port))
+	listen, err := net.Listen("tcp", addr)
+	fmt.Println("listening on", addr)
 
 	if err != nil {
 		fmt.Println("Listen() failed, err: ", err)
