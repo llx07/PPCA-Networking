@@ -261,6 +261,7 @@ func main() {
 			seq := uint16(nextSeq)
 			if err := sendICMPEchoPacket(conn, identifier, seq, *packetSize); err != nil {
 				fmt.Fprintf(os.Stderr, "error: send packet failed %v\n", err)
+				return
 			}
 			stats.sent++
 			time.AfterFunc(timeoutDuration, func() {
