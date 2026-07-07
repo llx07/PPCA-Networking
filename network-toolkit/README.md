@@ -10,5 +10,5 @@ chmod +x ./scripts/build
 example:
 ```
 chmod +x ./scripts/go-ping
-./scripts/go-ping
+./scripts/go-ping 8.8.8.8
 ```
