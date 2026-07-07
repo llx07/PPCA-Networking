@@ -1,0 +1,146 @@
+package main
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+)
+
+func process(conn net.Conn) error {
+	defer conn.Close()
+	buf := make([]byte, 256)
+
+	if _, err := io.ReadFull(conn, buf[:2]); err != nil {
+		return fmt.Errorf("read socks5 greeting header: %w", err)
+	}
+
+	if buf[0] != 0x05 {
+		return fmt.Errorf("unsupported socks version: %d", buf[0])
+	}
+
+	nMethods := int(buf[1])
+	if nMethods <= 0 || nMethods > 255 {
+		return fmt.Errorf("bad nmethods: %d received", nMethods)
+	}
+
+	if _, err := io.ReadFull(conn, buf[:nMethods]); err != nil {
+		return fmt.Errorf("read socks5 auth methods: %w", err)
+	}
+
+	found := false
+	for _, method := range buf[:nMethods] {
+		if method == 0x00 {
+			found = true
+		}
+	}
+	if !found {
+		if _, err := conn.Write([]byte{0x05, 0xFF}); err != nil {
+			return fmt.Errorf("write socks5 method: %w", err)
+		}
+		return fmt.Errorf("No method acceptable")
+	}
+
+	if _, err := conn.Write([]byte{0x05, 0x00}); err != nil {
+		return fmt.Errorf("write socks5 method: %w", err)
+	}
+
+	if _, err := io.ReadFull(conn, buf[:4]); err != nil {
+		return fmt.Errorf("read socks5 auth methods: %w", err)
+	}
+	cmd, atyp := buf[1], buf[3]
+
+	if cmd != 0x01 {
+		return fmt.Errorf("unsupported command: %d", cmd)
+	}
+
+	host := ""
+	switch atyp {
+	case 0x01: // IPv4
+		if _, err := io.ReadFull(conn, buf[:4]); err != nil {
+			return fmt.Errorf("read socks5 ipv4 addr: %w", err)
+		}
+		host = net.IP(buf[:4]).String()
+	case 0x03: // domain name
+		if _, err := io.ReadFull(conn, buf[:1]); err != nil {
+			return fmt.Errorf("read socks5 domain name length: %w", err)
+		}
+		domainNameLen := int(buf[0])
+		if _, err := io.ReadFull(conn, buf[:domainNameLen]); err != nil {
+			return fmt.Errorf("read socks5 domain name: %w", err)
+		}
+		host = string(buf[:domainNameLen])
+	case 0x04: // IPv6
+		if _, err := io.ReadFull(conn, buf[:16]); err != nil {
+			return fmt.Errorf("read socks5 ipv6 addr: %w", err)
+		}
+		host = net.IP(buf[:16]).String()
+	default:
+		return fmt.Errorf("unsupported address type: %d", atyp)
+	}
+
+	if _, err := io.ReadFull(conn, buf[:2]); err != nil {
+		return fmt.Errorf("read socks5 port: %w", err)
+	}
+	port := fmt.Sprint(binary.BigEndian.Uint16(buf))
+	addr := net.JoinHostPort(host, port)
+	remConn, err := net.Dial("tcp", addr)
+	if err != nil {
+		// TODO give error message back to client
+		return fmt.Errorf("dial %s: %w", addr, err)
+	}
+
+	//  6.  Replies
+	//  +----+-----+-------+------+----------+----------+
+	//  |VER | REP |  RSV  | ATYP | BND.ADDR | BND.PORT |
+	//  +----+-----+-------+------+----------+----------+
+	//  | 1  |  1  | X'00' |  1   | Variable |    2     |
+	//  +----+-----+-------+------+----------+----------+
+
+	reply := []byte{0x05, 0x00, 0x00}
+	tcpAddr, ok := conn.LocalAddr().(*net.TCPAddr)
+	if !ok {
+		return fmt.Errorf("not TCP address %s", conn.LocalAddr().String())
+	}
+	if tcpAddr.IP.To4() != nil { // IPv4
+		reply = append(reply, 0x01)
+		reply = append(reply, tcpAddr.IP...)
+		binary.BigEndian.AppendUint16(reply, uint16(tcpAddr.Port))
+	} else { // IPv6
+		reply = append(reply, 0x04)
+		reply = append(reply, tcpAddr.IP...)
+		binary.BigEndian.AppendUint16(reply, uint16(tcpAddr.Port))
+	}
+
+	if _, err := conn.Write(reply); err != nil {
+		return fmt.Errorf("reply connection success %w", err)
+	}
+
+	go io.Copy(conn, remConn)
+	go io.Copy(remConn, conn)
+
+	return nil
+}
+
+func main() {
+	listen, err := net.Listen("tcp", "127.0.0.1:1080")
+	fmt.Println("listening on 127.0.0.1:1080")
+
+	if err != nil {
+		fmt.Println("Listen() failed, err: ", err)
+		return
+	}
+	for {
+		conn, err := listen.Accept() // 监听客户端的连接请求
+		if err != nil {
+			fmt.Println("Accept() failed, err: ", err)
+			continue
+		}
+		fmt.Println("new connection from ", conn.RemoteAddr().String())
+		go func() {
+			if err := process(conn); err != nil {
+				fmt.Println("process failed:", err)
+			}
+		}()
+	}
+}
