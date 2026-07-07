@@ -10,9 +10,16 @@ import (
 )
 
 func process(conn net.Conn) error {
+	defer slog.Info("connection closed", "addr", conn.RemoteAddr().String())
 	defer conn.Close()
 	buf := make([]byte, 256)
 
+	//  Header
+	//  +----+----------+----------+
+	//  |VER | NMETHODS | METHODS  |
+	//  +----+----------+----------+
+	//  | 1  |    1     | 1 to 255 |
+	//  +----+----------+----------+
 	if _, err := io.ReadFull(conn, buf[:2]); err != nil {
 		return fmt.Errorf("read socks5 greeting header: %w", err)
 	}
@@ -36,16 +43,31 @@ func process(conn net.Conn) error {
 			found = true
 		}
 	}
-	if !found {
+
+	//  method reply
+	//  +----+--------+
+	//  |VER | METHOD |
+	//  +----+--------+
+	//  | 1  |   1    |
+	//  +----+--------+
+	if !found { // no available method (0x00) exist
 		if _, err := conn.Write([]byte{0x05, 0xFF}); err != nil {
 			return fmt.Errorf("write socks5 method: %w", err)
 		}
 		return fmt.Errorf("No method acceptable")
 	}
 
+	// use 0x00 (NO AUTHENTICATION REQUIRED)
 	if _, err := conn.Write([]byte{0x05, 0x00}); err != nil {
 		return fmt.Errorf("write socks5 method: %w", err)
 	}
+
+	//  requests
+	//  +----+-----+-------+------+----------+----------+
+	//  |VER | CMD |  RSV  | ATYP | DST.ADDR | DST.PORT |
+	//  +----+-----+-------+------+----------+----------+
+	//  | 1  |  1  | X'00' |  1   | Variable |    2     |
+	//  +----+-----+-------+------+----------+----------+
 
 	if _, err := io.ReadFull(conn, buf[:4]); err != nil {
 		return fmt.Errorf("read socks5 auth methods: %w", err)
@@ -111,7 +133,7 @@ func process(conn net.Conn) error {
 
 	defer remConn.Close()
 
-	//  6.  Replies
+	//  Replies
 	//  +----+-----+-------+------+----------+----------+
 	//  |VER | REP |  RSV  | ATYP | BND.ADDR | BND.PORT |
 	//  +----+-----+-------+------+----------+----------+
