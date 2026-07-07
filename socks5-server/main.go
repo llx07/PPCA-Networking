@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 )
 
@@ -136,6 +137,7 @@ func process(conn net.Conn) error {
 		return fmt.Errorf("reply connection success %w", err)
 	}
 
+	slog.Info("connection established", "addr", conn.RemoteAddr().String())
 	errCh := make(chan error, 2)
 	go func() {
 		_, err := io.Copy(conn, remConn)
@@ -155,22 +157,22 @@ func main() {
 
 	addr := net.JoinHostPort("127.0.0.1", fmt.Sprint(*port))
 	listen, err := net.Listen("tcp", addr)
-	fmt.Println("listening on", addr)
+	slog.Info("listening", "addr", addr)
 
 	if err != nil {
-		fmt.Println("Listen() failed, err: ", err)
+		slog.Error("listen failed", "err", err)
 		return
 	}
 	for {
-		conn, err := listen.Accept() // 监听客户端的连接请求
+		conn, err := listen.Accept()
 		if err != nil {
-			fmt.Println("Accept() failed, err: ", err)
+			slog.Error("accept failed", "err", err)
 			continue
 		}
-		fmt.Println("new connection from ", conn.RemoteAddr().String())
+		slog.Info("new connection", "remote_addr", conn.RemoteAddr().String())
 		go func() {
 			if err := process(conn); err != nil {
-				fmt.Println("process failed:", err)
+				slog.Error("process failed", "err", err)
 			}
 		}()
 	}
