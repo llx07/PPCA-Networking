@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -45,13 +46,27 @@ func process(conn net.Conn) error {
 		return fmt.Errorf("write socks5 method: %w", err)
 	}
 
-	// todo check VER and RSV
 	if _, err := io.ReadFull(conn, buf[:4]); err != nil {
 		return fmt.Errorf("read socks5 auth methods: %w", err)
 	}
-	cmd, atyp := buf[1], buf[3]
+	ver, cmd, rsv, atyp := buf[0], buf[1], buf[2], buf[3]
+	if ver != 0x05 {
+		if _, err := conn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); err != nil {
+			return fmt.Errorf("reply unsupported request version %w", err)
+		}
+		return fmt.Errorf("unsupported request version: %d", ver)
+	}
+	if rsv != 0x00 {
+		if _, err := conn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); err != nil {
+			return fmt.Errorf("reply bad reserved field %w", err)
+		}
+		return fmt.Errorf("bad reserved field: %d", rsv)
+	}
 
 	if cmd != 0x01 {
+		if _, err := conn.Write([]byte{0x05, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); err != nil {
+			return fmt.Errorf("reply unsupported command %w", err)
+		}
 		return fmt.Errorf("unsupported command: %d", cmd)
 	}
 
@@ -87,7 +102,6 @@ func process(conn net.Conn) error {
 	addr := net.JoinHostPort(host, port)
 	remConn, err := net.Dial("tcp", addr)
 	if err != nil {
-		// TODO give error message back to client
 		if _, err := conn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); err != nil {
 			return fmt.Errorf("reply connection falure %w", err)
 		}
