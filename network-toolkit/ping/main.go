@@ -229,6 +229,8 @@ func recvICMPEchoPacket(conn *net.IPConn, identifier uint16, replies chan<- echo
 			rtt:   time.Since(time.Unix(0, sentAt)),
 			bytes: len(icmp),
 			ttl:   ttl,
+			from:  from,
+			err:   "",
 		}
 
 		replies <- reply
@@ -268,17 +270,14 @@ func main() {
 	timeoutDuration := time.Duration(*timeout * float64(time.Second))
 
 	hostname := flag.Arg(0)
-	dst, err := net.ResolveIPAddr("ip4", hostname)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: unable to resolve %s\n", hostname)
-		os.Exit(1)
-	}
 
-	conn, err := net.DialIP("ip4:icmp", nil, dst)
+	dConn, err := net.Dial("ip4:icmp", hostname)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: DialIP 0.0.0.0 failed: %v\n", err)
 		os.Exit(1)
 	}
+	conn := dConn.(*net.IPConn)
+	fmt.Printf("PING %s (%s): %d data bytes\n", hostname, conn.RemoteAddr().String(), *packetSize)
 
 	identifier := uint16(os.Getpid() & 0xFFFF)
 
@@ -287,8 +286,6 @@ func main() {
 
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
-
-	fmt.Printf("PING %s (%s): %d data bytes\n", hostname, dst.String(), *packetSize)
 
 	stats := pingStats{}
 	defer func() {
@@ -321,12 +318,8 @@ func main() {
 				continue
 			}
 			finished[rep.seq] = true
-			from := rep.from
-			if from == "" {
-				from = dst.String()
-			}
 			if rep.err != "" {
-				fmt.Printf("From %s: icmp_seq=%d %s\n", from, rep.seq, rep.err)
+				fmt.Printf("From %s: icmp_seq=%d %s\n", rep.from, rep.seq, rep.err)
 				if *count != 0 && len(finished) == *count {
 					return
 				}
@@ -334,7 +327,7 @@ func main() {
 			}
 			stats.record(rep.rtt)
 			fmt.Printf("%d bytes from %s: icmp_seq=%d ttl=%d time=%.3f ms\n",
-				rep.bytes, from, rep.seq, rep.ttl,
+				rep.bytes, rep.from, rep.seq, rep.ttl,
 				durationMillis(rep.rtt))
 			if *count != 0 && len(finished) == *count {
 				return
