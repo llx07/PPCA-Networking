@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -10,9 +11,68 @@ import (
 	"strconv"
 )
 
+const (
+	socksVersion = 0x05
+
+	methodNoAuth        = 0x00
+	methodNotAcceptable = 0xFF
+
+	cmdConnect = 0x01
+
+	atypIPv4   = 0x01
+	atypDomain = 0x03
+	atypIPv6   = 0x04
+
+	repSuccess             = 0x00
+	repGeneralFailure      = 0x01
+	repCommandNotSupported = 0x07
+	repAddressNotSupported = 0x08
+)
+
+var errUnsupportedBindAddr = errors.New("unsupported bind address")
+
 func process(conn net.Conn) error {
 	defer slog.Info("connection closed", "addr", conn.RemoteAddr().String())
 	defer conn.Close()
+
+	// 1. negotiating authing method
+	if err := negotiateNoAuth(conn); err != nil {
+		return err
+	}
+
+	// 2. get destination address
+	dst_addr, err := readConnectRequest(conn)
+	if err != nil {
+		return err
+	}
+
+	// 3. connect to dst_addr
+	remConn, err := net.Dial("tcp", dst_addr)
+	if err != nil {
+		if err := writeReply(conn, repGeneralFailure, nil); err != nil {
+			return fmt.Errorf("reply connection failure %w", err)
+		}
+		return fmt.Errorf("dial %s: %w", dst_addr, err)
+	}
+	defer remConn.Close()
+
+	// 4. reply connection success
+	if err := writeReply(conn, repSuccess, remConn.LocalAddr()); err != nil {
+		if errors.Is(err, errUnsupportedBindAddr) {
+			if replyErr := writeReply(conn, repAddressNotSupported, nil); replyErr != nil {
+				return fmt.Errorf("reply unsupported bind address: %w", replyErr)
+			}
+		}
+		return fmt.Errorf("reply connection success %w", err)
+	}
+
+	// 5. relaying data between conn and remConn
+	slog.Info("connection established", "client_addr", conn.RemoteAddr().String(), "target_addr", dst_addr)
+	relay(conn, remConn)
+	return nil
+}
+
+func negotiateNoAuth(conn net.Conn) error {
 	buf := make([]byte, 256)
 
 	//  Header
@@ -25,7 +85,7 @@ func process(conn net.Conn) error {
 		return fmt.Errorf("read socks5 greeting header: %w", err)
 	}
 
-	if buf[0] != 0x05 {
+	if buf[0] != socksVersion {
 		return fmt.Errorf("unsupported socks version: %d", buf[0])
 	}
 
@@ -40,7 +100,7 @@ func process(conn net.Conn) error {
 
 	found := false
 	for _, method := range buf[:nMethods] {
-		if method == 0x00 {
+		if method == methodNoAuth {
 			found = true
 		}
 	}
@@ -51,93 +111,92 @@ func process(conn net.Conn) error {
 	//  +----+--------+
 	//  | 1  |   1    |
 	//  +----+--------+
-	if !found { // no available method (0x00) exist
-		if _, err := conn.Write([]byte{0x05, 0xFF}); err != nil {
+	if !found {
+		if _, err := conn.Write([]byte{socksVersion, methodNotAcceptable}); err != nil {
 			return fmt.Errorf("write socks5 method: %w", err)
 		}
 		return fmt.Errorf("no acceptable auth method")
 	}
 
-	// use 0x00 (NO AUTHENTICATION REQUIRED)
-	if _, err := conn.Write([]byte{0x05, 0x00}); err != nil {
+	if _, err := conn.Write([]byte{socksVersion, methodNoAuth}); err != nil {
 		return fmt.Errorf("write socks5 method: %w", err)
 	}
 
+	return nil
+}
+
+func readConnectRequest(conn net.Conn) (string, error) {
 	//  requests
 	//  +----+-----+-------+------+----------+----------+
 	//  |VER | CMD |  RSV  | ATYP | DST.ADDR | DST.PORT |
 	//  +----+-----+-------+------+----------+----------+
 	//  | 1  |  1  | X'00' |  1   | Variable |    2     |
 	//  +----+-----+-------+------+----------+----------+
+	buf := make([]byte, 256)
 
 	if _, err := io.ReadFull(conn, buf[:4]); err != nil {
-		return fmt.Errorf("read socks5 auth methods: %w", err)
+		return "", fmt.Errorf("read socks5 request header: %w", err)
 	}
 	ver, cmd, rsv, atyp := buf[0], buf[1], buf[2], buf[3]
-	if ver != 0x05 {
-		if _, err := conn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); err != nil {
-			return fmt.Errorf("reply unsupported request version %w", err)
+	if ver != socksVersion {
+		if err := writeReply(conn, repGeneralFailure, nil); err != nil {
+			return "", fmt.Errorf("reply unsupported request version %w", err)
 		}
-		return fmt.Errorf("unsupported request version: %d", ver)
+		return "", fmt.Errorf("unsupported request version: %d", ver)
 	}
 	if rsv != 0x00 {
-		if _, err := conn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); err != nil {
-			return fmt.Errorf("reply bad reserved field %w", err)
+		if err := writeReply(conn, repGeneralFailure, nil); err != nil {
+			return "", fmt.Errorf("reply bad reserved field %w", err)
 		}
-		return fmt.Errorf("bad reserved field: %d", rsv)
+		return "", fmt.Errorf("bad reserved field: %d", rsv)
 	}
 
-	if cmd != 0x01 {
-		if _, err := conn.Write([]byte{0x05, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); err != nil {
-			return fmt.Errorf("reply unsupported command %w", err)
+	if cmd != cmdConnect {
+		if err := writeReply(conn, repCommandNotSupported, nil); err != nil {
+			return "", fmt.Errorf("reply unsupported command %w", err)
 		}
-		return fmt.Errorf("unsupported command: %d", cmd)
+		return "", fmt.Errorf("unsupported command: %d", cmd)
 	}
 
-	host := ""
+	var host string
 	switch atyp {
-	case 0x01: // IPv4
+	case atypIPv4:
 		if _, err := io.ReadFull(conn, buf[:4]); err != nil {
-			return fmt.Errorf("read socks5 ipv4 addr: %w", err)
+			return "", fmt.Errorf("read socks5 ipv4 addr: %w", err)
 		}
 		host = net.IP(buf[:4]).String()
-	case 0x03: // domain name
+	case atypDomain:
 		if _, err := io.ReadFull(conn, buf[:1]); err != nil {
-			return fmt.Errorf("read socks5 domain name length: %w", err)
+			return "", fmt.Errorf("read socks5 domain name length: %w", err)
 		}
 		domainNameLen := int(buf[0])
 		if _, err := io.ReadFull(conn, buf[:domainNameLen]); err != nil {
-			return fmt.Errorf("read socks5 domain name: %w", err)
+			return "", fmt.Errorf("read socks5 domain name: %w", err)
 		}
 		host = string(buf[:domainNameLen])
-	case 0x04: // IPv6
+	case atypIPv6:
 		if _, err := io.ReadFull(conn, buf[:16]); err != nil {
-			return fmt.Errorf("read socks5 ipv6 addr: %w", err)
+			return "", fmt.Errorf("read socks5 ipv6 addr: %w", err)
 		}
 		host = net.IP(buf[:16]).String()
 	default:
-		if _, err := conn.Write([]byte{0x05, 0x08, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); err != nil {
-			return fmt.Errorf("reply unsupported address type %w", err)
+		if err := writeReply(conn, repAddressNotSupported, nil); err != nil {
+			return "", fmt.Errorf("reply unsupported address type %w", err)
 		}
 
-		return fmt.Errorf("unsupported address type: %d", atyp)
+		return "", fmt.Errorf("unsupported address type: %d", atyp)
 	}
 
 	if _, err := io.ReadFull(conn, buf[:2]); err != nil {
-		return fmt.Errorf("read socks5 port: %w", err)
-	}
-	port := strconv.Itoa(int(binary.BigEndian.Uint16(buf)))
-	addr := net.JoinHostPort(host, port)
-	remConn, err := net.Dial("tcp", addr)
-	if err != nil {
-		if _, err := conn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}); err != nil {
-			return fmt.Errorf("reply connection falure %w", err)
-		}
-		return fmt.Errorf("dial %s: %w", addr, err)
+		return "", fmt.Errorf("read socks5 port: %w", err)
 	}
 
-	defer remConn.Close()
+	port := binary.BigEndian.Uint16(buf[:2])
+	addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
+	return addr, nil
+}
 
+func writeReply(conn net.Conn, rep byte, addr net.Addr) error {
 	//  Replies
 	//  +----+-----+-------+------+----------+----------+
 	//  |VER | REP |  RSV  | ATYP | BND.ADDR | BND.PORT |
@@ -145,26 +204,44 @@ func process(conn net.Conn) error {
 	//  | 1  |  1  | X'00' |  1   | Variable |    2     |
 	//  +----+-----+-------+------+----------+----------+
 
-	reply := []byte{0x05, 0x00, 0x00}
-	tcpAddr, ok := remConn.LocalAddr().(*net.TCPAddr)
-	if !ok {
-		return fmt.Errorf("not TCP address %s", conn.LocalAddr().String())
-	}
-	if tcpAddr.IP.To4() != nil { // IPv4
-		reply = append(reply, 0x01)
-		reply = append(reply, tcpAddr.IP.To4()...)
-		reply = binary.BigEndian.AppendUint16(reply, uint16(tcpAddr.Port))
-	} else { // IPv6
-		reply = append(reply, 0x04)
-		reply = append(reply, tcpAddr.IP.To16()...)
-		reply = binary.BigEndian.AppendUint16(reply, uint16(tcpAddr.Port))
+	reply, err := makeReply(rep, addr)
+	if err != nil {
+		return err
 	}
 
-	if _, err := conn.Write(reply); err != nil {
-		return fmt.Errorf("reply connection success %w", err)
+	_, err = conn.Write(reply)
+	return err
+}
+
+func makeReply(rep byte, addr net.Addr) ([]byte, error) {
+	reply := []byte{socksVersion, rep, 0x00}
+	if rep != repSuccess { // unsuccessful, provide an fake IPv4 address
+		reply = append(reply, atypIPv4, 0x00, 0x00, 0x00, 0x00)
+		reply = binary.BigEndian.AppendUint16(reply, 0)
+		return reply, nil
 	}
 
-	slog.Info("connection established", "addr", conn.RemoteAddr().String())
+	tcpAddr, ok := addr.(*net.TCPAddr)
+	if !ok { // bad address
+		return nil, fmt.Errorf("%w: %v", errUnsupportedBindAddr, addr)
+	}
+
+	if ip := tcpAddr.IP.To4(); ip != nil { // IPv4
+		reply = append(reply, atypIPv4)
+		reply = append(reply, ip...)
+		reply = binary.BigEndian.AppendUint16(reply, uint16(tcpAddr.Port))
+	} else if ip := tcpAddr.IP.To16(); ip != nil { // IPv6
+		reply = append(reply, atypIPv6)
+		reply = append(reply, ip...)
+		reply = binary.BigEndian.AppendUint16(reply, uint16(tcpAddr.Port))
+	} else { // Error
+		return nil, fmt.Errorf("%w: %v", errUnsupportedBindAddr, tcpAddr.IP)
+	}
+
+	return reply, nil
+}
+
+func relay(conn, remConn net.Conn) {
 	errCh := make(chan error, 2)
 	go func() {
 		_, err := io.Copy(conn, remConn)
@@ -175,7 +252,6 @@ func process(conn net.Conn) error {
 		errCh <- err
 	}()
 	<-errCh
-	return nil
 }
 
 func main() {
