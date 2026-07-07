@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"sync"
 )
 
 const (
@@ -242,16 +243,22 @@ func makeReply(rep byte, addr net.Addr) ([]byte, error) {
 }
 
 func relay(conn, remConn net.Conn) {
-	errCh := make(chan error, 2)
-	go func() {
-		_, err := io.Copy(conn, remConn)
-		errCh <- err
-	}()
-	go func() {
-		_, err := io.Copy(remConn, conn)
-		errCh <- err
-	}()
-	<-errCh
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	proxy := func(dst net.Conn, src net.Conn) {
+		defer wg.Done()
+
+		_, _ = io.Copy(dst, src)
+		if tcpConn, ok := dst.(*net.TCPConn); ok {
+			_ = tcpConn.CloseWrite()
+		}
+	}
+
+	go proxy(conn, remConn)
+	go proxy(remConn, conn)
+
+	wg.Wait()
 }
 
 func main() {
