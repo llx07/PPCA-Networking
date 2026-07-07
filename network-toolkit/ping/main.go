@@ -140,13 +140,25 @@ func icmpErrorMessage(typ, code byte) string {
 		default:
 			return fmt.Sprintf("Time Exceeded: code %d", code)
 		}
+	case 12:
+		switch code {
+		case 0:
+			return "Parameter problem"
+		case 1:
+			return "Missing required option"
+		case 2:
+			return "Bad length"
+		default:
+			return fmt.Sprintf("Parameter Problem: code %d", code)
+		}
 	default:
 		return fmt.Sprintf("ICMP type %d code %d", typ, code)
 	}
 }
 
-func recvICMPEchoPacket(conn *net.IPConn, identifier uint16, replies chan<- echoReply) {
+func recvICMPEchoPacket(conn *net.IPConn, targetIP net.IP, identifier uint16, replies chan<- echoReply) {
 	buf := make([]byte, 1500)
+	targetIP = targetIP.To4()
 
 	for {
 		n, err := conn.Read(buf)
@@ -178,7 +190,7 @@ func recvICMPEchoPacket(conn *net.IPConn, identifier uint16, replies chan<- echo
 
 		icmpBytes := len(icmp)
 		icmpErr := ""
-		if icmp[0] == 3 || icmp[0] == 11 {
+		if icmp[0] == 3 || icmp[0] == 11 || icmp[0] == 12 {
 			icmpErr = icmpErrorMessage(icmp[0], icmp[1])
 			if len(icmp) < 8+20+8 {
 				continue
@@ -190,6 +202,9 @@ func recvICMPEchoPacket(conn *net.IPConn, identifier uint16, replies chan<- echo
 			}
 			innerHeaderLen := int(innerIP[0]&0x0f) * 4
 			if innerHeaderLen < 20 || len(innerIP) < innerHeaderLen+8 {
+				continue
+			}
+			if targetIP == nil || !net.IP(innerIP[16:20]).Equal(targetIP) {
 				continue
 			}
 
@@ -282,7 +297,7 @@ func main() {
 	identifier := uint16(os.Getpid() & 0xFFFF)
 
 	replies := make(chan echoReply, 16)
-	go recvICMPEchoPacket(conn, identifier, replies)
+	go recvICMPEchoPacket(conn, conn.RemoteAddr().(*net.IPAddr).IP, identifier, replies)
 
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
