@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"network-toolkit/internal/icmpv4"
+	"network-toolkit/internal/timeutil"
 )
 
 func sendICMPEchoPacket(conn *icmpv4.Conn, target *net.IPAddr, identifier, seq uint16, packetSize int) error {
@@ -57,7 +58,7 @@ func (s *pingStats) record(rtt time.Duration) {
 		s.maxRTT = max(s.maxRTT, rtt)
 	}
 	s.sumRTT += rtt
-	ms := durationMillis(rtt)
+	ms := timeutil.DurationMillis(rtt)
 	s.sumSqRTT += ms * ms
 }
 
@@ -76,7 +77,7 @@ func (s pingStats) print(hostname string) {
 	}
 
 	avg := s.sumRTT / time.Duration(s.rttCount)
-	avgMs := durationMillis(avg)
+	avgMs := timeutil.DurationMillis(avg)
 	variance := s.sumSqRTT/float64(s.rttCount) - avgMs*avgMs
 	if variance < 0 {
 		variance = 0
@@ -84,15 +85,11 @@ func (s pingStats) print(hostname string) {
 	stddevMs := math.Sqrt(variance)
 
 	fmt.Printf("round-trip min/avg/max/stddev = %.3f/%.3f/%.3f/%.3f ms\n",
-		durationMillis(s.minRTT),
-		durationMillis(avg),
-		durationMillis(s.maxRTT),
+		timeutil.DurationMillis(s.minRTT),
+		timeutil.DurationMillis(avg),
+		timeutil.DurationMillis(s.maxRTT),
 		stddevMs,
 	)
-}
-
-func durationMillis(d time.Duration) float64 {
-	return float64(d) / float64(time.Millisecond)
 }
 
 func recvICMPEchoPacket(conn *icmpv4.Conn, targetIP net.IP, identifier uint16, replies chan<- echoReply) {
@@ -284,7 +281,7 @@ func main() {
 			if rep.rtt > 0 {
 				fmt.Printf("%d bytes from %s: icmp_seq=%d ttl=%d time=%.3f ms\n",
 					rep.bytes, rep.from, rep.seq, rep.ttl,
-					durationMillis(rep.rtt))
+					timeutil.DurationMillis(rep.rtt))
 			} else {
 				fmt.Printf("%d bytes from %s: icmp_seq=%d ttl=%d\n",
 					rep.bytes, rep.from, rep.seq, rep.ttl)

@@ -3,6 +3,7 @@ package icmpv4
 import (
 	"fmt"
 	"net"
+	"time"
 
 	"golang.org/x/net/ipv4"
 )
@@ -35,6 +36,10 @@ func (c *Conn) Close() error {
 
 func (c *Conn) SetTTL(ttl int) error {
 	return ipv4.NewPacketConn(c.conn).SetTTL(ttl)
+}
+
+func (c *Conn) SetReadDeadline(t time.Time) error {
+	return c.conn.SetReadDeadline(t)
 }
 
 func (c *Conn) WriteTo(msg Message, target *net.IPAddr) error {
