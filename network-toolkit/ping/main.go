@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
@@ -10,49 +11,17 @@ import (
 	"os/signal"
 	"time"
 
-	"golang.org/x/net/ipv4"
+	"network-toolkit/internal/icmpv4"
 )
 
-func checkSum(data []byte) uint16 {
-	var sum uint32
-
-	for len(data) >= 2 {
-		sum += uint32(binary.BigEndian.Uint16(data[:2]))
-		data = data[2:]
-	}
-	if len(data) == 1 {
-		sum += uint32(data[0]) << 8
-	}
-
-	for sum>>16 != 0 {
-		sum = (sum & 0xffff) + (sum >> 16)
-	}
-
-	return ^uint16(sum)
-}
-
-func sendICMPEchoPacket(conn *net.IPConn, target *net.IPAddr, identifier, seq uint16, packetSize int) error {
-	packet := make([]byte, 8+packetSize)
-	packet[0] = 8
-	packet[1] = 0
-	binary.BigEndian.PutUint16(packet[4:6], identifier)
-	binary.BigEndian.PutUint16(packet[6:8], seq)
+func sendICMPEchoPacket(conn *icmpv4.Conn, target *net.IPAddr, identifier, seq uint16, packetSize int) error {
+	payload := make([]byte, packetSize)
 
 	if packetSize >= 8 {
-		binary.BigEndian.PutUint64(packet[8:16], uint64(time.Now().UnixNano()))
+		binary.BigEndian.PutUint64(payload[:8], uint64(time.Now().UnixNano()))
 	}
 
-	// check sum
-	binary.BigEndian.PutUint16(packet[2:4], checkSum(packet))
-
-	n, err := conn.WriteToIP(packet, target)
-	if err != nil {
-		return err
-	}
-	if n != len(packet) {
-		return fmt.Errorf("short write: wrote %d of %d bytes", n, len(packet))
-	}
-	return nil
+	return conn.WriteTo(icmpv4.NewEchoRequest(identifier, seq, payload), target)
 }
 
 type echoReply struct {
@@ -126,134 +95,66 @@ func durationMillis(d time.Duration) float64 {
 	return float64(d) / float64(time.Millisecond)
 }
 
-func icmpErrorMessage(typ, code byte) string {
-	switch typ {
-	case 3:
-		switch code {
-		case 0:
-			return "Destination Network Unreachable"
-		case 1:
-			return "Destination Host Unreachable"
-		case 2:
-			return "Destination Protocol Unreachable"
-		case 3:
-			return "Destination Port Unreachable"
-		case 4:
-			return "Fragmentation Needed"
-		default:
-			return fmt.Sprintf("Destination Unreachable: code %d", code)
-		}
-	case 11:
-		switch code {
-		case 0:
-			return "Time to live exceeded"
-		case 1:
-			return "Fragment reassembly time exceeded"
-		default:
-			return fmt.Sprintf("Time Exceeded: code %d", code)
-		}
-	case 12:
-		switch code {
-		case 0:
-			return "Parameter problem"
-		case 1:
-			return "Missing required option"
-		default:
-			return fmt.Sprintf("Parameter Problem: code %d", code)
-		}
-	default:
-		return fmt.Sprintf("ICMP type %d code %d", typ, code)
-	}
-}
-
-func recvICMPEchoPacket(conn *net.IPConn, targetIP net.IP, identifier uint16, replies chan<- echoReply) {
-	buf := make([]byte, 1500)
+func recvICMPEchoPacket(conn *icmpv4.Conn, targetIP net.IP, identifier uint16, replies chan<- echoReply) {
 	targetIP = targetIP.To4()
 
 	for {
-		n, err := conn.Read(buf)
+		packet, err := conn.Read()
 		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
 			fmt.Fprintf(os.Stderr, "error: receive packet failed %v\n", err)
 			continue
 		}
-		packet := buf[:n]
-		from := ""
 
-		var icmp []byte
-		ttl := 0
-
-		if len(packet) >= 20 && packet[0]>>4 == 4 {
-			headerLen := int(packet[0]&0x0f) * 4
-			if headerLen >= 20 && len(packet) >= headerLen+8 {
-				ttl = int(packet[8])
-				from = net.IP(packet[12:16]).String()
-				icmp = packet[headerLen:]
-			}
-		}
-
-		if len(icmp) < 8 { // packet too short
-			continue
-		}
-
-		icmpBytes := len(icmp)
+		msg := packet.Message
+		icmpBytes := packet.Bytes
 		icmpErr := ""
-		if icmp[0] == 3 || icmp[0] == 11 || icmp[0] == 12 {
-			icmpErr = icmpErrorMessage(icmp[0], icmp[1])
-			if len(icmp) < 8+20+8 {
+		if msg.IsError() {
+			icmpErr = icmpv4.ErrorMessage(msg.Type, msg.Code)
+			innerIP, ok := msg.InnerIPv4()
+			if !ok || targetIP == nil || !innerIP.Dst.Equal(targetIP) || innerIP.Protocol != icmpv4.ProtocolICMP {
 				continue
 			}
 
-			innerIP := icmp[8:]
-			if innerIP[0]>>4 != 4 {
+			innerICMP, err := icmpv4.Unmarshal(innerIP.Payload)
+			if err != nil || innerICMP.Type != icmpv4.TypeEchoRequest || innerICMP.Code != 0 {
 				continue
 			}
-			innerHeaderLen := int(innerIP[0]&0x0f) * 4
-			if innerHeaderLen < 20 || len(innerIP) < innerHeaderLen+8 {
-				continue
-			}
-			if targetIP == nil || !net.IP(innerIP[16:20]).Equal(targetIP) {
-				continue
-			}
-
-			// only icmp[:8] is valid
-			icmp = innerIP[innerHeaderLen:]
-			if icmp[0] != 8 || icmp[1] != 0 { // not original echo request
-				continue
-			}
-		} else if icmp[0] != 0 || icmp[1] != 0 { // not echo reply
-			continue
-		} else if checkSum(icmp) != 0 {
+			msg = innerICMP
+		} else if msg.Type != icmpv4.TypeEchoReply || msg.Code != 0 {
 			continue
 		}
 
-		if binary.BigEndian.Uint16(icmp[4:6]) != identifier { // different identifier
+		id, seq, ok := msg.EchoIDSeq()
+		if !ok || id != identifier {
 			continue
 		}
-		seq := binary.BigEndian.Uint16(icmp[6:8])
 
 		if icmpErr != "" {
 			replies <- echoReply{
 				seq:   seq,
 				bytes: icmpBytes,
-				ttl:   ttl,
-				from:  from,
+				ttl:   packet.TTL,
+				from:  packet.From.String(),
 				err:   icmpErr,
 			}
 			continue
 		}
 
-		if len(icmp) < 16 {
+		if len(msg.Data) < 8 {
 			replies <- echoReply{
 				seq:   seq,
-				bytes: len(icmp),
-				ttl:   ttl,
-				from:  from,
+				bytes: icmpBytes,
+				ttl:   packet.TTL,
+				from:  packet.From.String(),
 			}
 			continue
 		}
 
 		// bad sent time
-		sentAt := int64(binary.BigEndian.Uint64(icmp[8:16]))
+		sentAt := int64(binary.BigEndian.Uint64(msg.Data[:8]))
 		if sentAt <= 0 {
 			continue
 		}
@@ -261,9 +162,9 @@ func recvICMPEchoPacket(conn *net.IPConn, targetIP net.IP, identifier uint16, re
 		reply := echoReply{
 			seq:   seq,
 			rtt:   time.Since(time.Unix(0, sentAt)),
-			bytes: len(icmp),
-			ttl:   ttl,
-			from:  from,
+			bytes: icmpBytes,
+			ttl:   packet.TTL,
+			from:  packet.From.String(),
 			err:   "",
 		}
 
@@ -320,12 +221,13 @@ func main() {
 		fmt.Fprintf(os.Stderr, "error: resolve %s failed: %v\n", hostname, err)
 		os.Exit(1)
 	}
-	conn, err := net.ListenIP("ip4:icmp", nil)
+	conn, err := icmpv4.Listen()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: listen icmp failed: %v\n", err)
 		os.Exit(1)
 	}
-	if err := ipv4.NewPacketConn(conn).SetTTL(ttl); err != nil {
+	defer conn.Close()
+	if err := conn.SetTTL(ttl); err != nil {
 		fmt.Fprintf(os.Stderr, "error: set ttl failed: %v\n", err)
 		os.Exit(1)
 	}
