@@ -272,11 +272,16 @@ func recvICMPEchoPacket(conn *net.IPConn, targetIP net.IP, identifier uint16, re
 }
 
 func main() {
-	count := flag.Int("c", 0, "count")
-	interval := flag.Float64("i", 1.0, "interval")
-	packetSize := flag.Int("s", 56, "packetsize")
-	timeout := flag.Float64("t", 2.0, "timeout")
-	ttl := flag.Int("m", 64, "ttl")
+	var count int
+	var interval float64
+	var packetSize int
+	var timeout float64
+	var ttl int
+	flag.IntVar(&count, "c", 0, "count")
+	flag.Float64Var(&interval, "i", 1.0, "interval")
+	flag.IntVar(&packetSize, "s", 56, "packetsize")
+	flag.Float64Var(&timeout, "t", 2.0, "timeout")
+	flag.IntVar(&ttl, "m", 64, "ttl")
 	flag.Parse()
 
 	if flag.NArg() != 1 {
@@ -285,28 +290,28 @@ func main() {
 		os.Exit(2)
 	}
 
-	if *count < 0 {
+	if count < 0 {
 		fmt.Fprintln(os.Stderr, "error: count must be non negative (use 0 for infite ping)")
 		os.Exit(2)
 	}
-	if *interval < 0.002 {
+	if interval < 0.002 {
 		fmt.Fprintln(os.Stderr, "error: bad timing interval")
 		os.Exit(2)
 	}
-	if *packetSize < 0 {
+	if packetSize < 0 {
 		fmt.Fprintln(os.Stderr, "error: packet size must be non negative")
 		os.Exit(2)
 	}
-	if *timeout < 0.05 {
+	if timeout < 0.05 {
 		fmt.Fprintln(os.Stderr, "error: bad timeout")
 		os.Exit(2)
 	}
-	if *ttl < 1 || *ttl > 255 {
+	if ttl < 1 || ttl > 255 {
 		fmt.Fprintln(os.Stderr, "error: ttl must be in range 1..255")
 		os.Exit(2)
 	}
-	intervalDuration := time.Duration(*interval * float64(time.Second))
-	timeoutDuration := time.Duration(*timeout * float64(time.Second))
+	intervalDuration := time.Duration(interval * float64(time.Second))
+	timeoutDuration := time.Duration(timeout * float64(time.Second))
 
 	hostname := flag.Arg(0)
 
@@ -320,11 +325,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "error: listen icmp failed: %v\n", err)
 		os.Exit(1)
 	}
-	if err := ipv4.NewPacketConn(conn).SetTTL(*ttl); err != nil {
+	if err := ipv4.NewPacketConn(conn).SetTTL(ttl); err != nil {
 		fmt.Fprintf(os.Stderr, "error: set ttl failed: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("PING %s (%s): %d data bytes\n", hostname, target.IP.String(), *packetSize)
+	fmt.Printf("PING %s (%s): %d data bytes\n", hostname, target.IP.String(), packetSize)
 
 	identifier := uint16(os.Getpid() & 0xFFFF)
 
@@ -357,7 +362,7 @@ func main() {
 			}
 			finished[seq] = true
 			fmt.Printf("Request timeout for icmp_seq %d\n", seq)
-			if *count > 0 && len(finished) == *count {
+			if count > 0 && len(finished) == count {
 				return
 			}
 		case rep := <-replies:
@@ -368,7 +373,7 @@ func main() {
 			if rep.err != "" {
 				fmt.Printf("%d bytes from %s: icmp_seq=%d %s\n",
 					rep.bytes, rep.from, rep.seq, rep.err)
-				if *count != 0 && len(finished) == *count {
+				if count != 0 && len(finished) == count {
 					return
 				}
 				continue
@@ -382,12 +387,12 @@ func main() {
 				fmt.Printf("%d bytes from %s: icmp_seq=%d ttl=%d\n",
 					rep.bytes, rep.from, rep.seq, rep.ttl)
 			}
-			if *count != 0 && len(finished) == *count {
+			if count != 0 && len(finished) == count {
 				return
 			}
 		case <-sendC:
 			seq := uint16(nextSeq)
-			if err := sendICMPEchoPacket(conn, target, identifier, seq, *packetSize); err != nil {
+			if err := sendICMPEchoPacket(conn, target, identifier, seq, packetSize); err != nil {
 				fmt.Fprintf(os.Stderr, "error: send packet failed %v\n", err)
 				return
 			}
@@ -396,7 +401,7 @@ func main() {
 				timeouts <- seq
 			})
 			nextSeq++
-			if *count != 0 && stats.sent == *count {
+			if count != 0 && stats.sent == count {
 				sendC = nil
 			} else {
 				sendTimer.Reset(intervalDuration)
