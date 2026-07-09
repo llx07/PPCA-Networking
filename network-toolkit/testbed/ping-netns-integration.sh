@@ -95,13 +95,28 @@ run_ping() {
   echo "==> $name"
   set +e
   TEST_OUTPUT=$(bash "$TESTBED" exec-c ./bin/ping "$@" 2>&1)
-
-  
   local rc=$?
   set -e
 
   if (( rc != 0 )); then
     fail "$name exited with status $rc"
+  fi
+
+  print_test_output
+}
+
+run_ping_failure() {
+  local name="$1"
+  shift
+
+  echo "==> $name"
+  set +e
+  TEST_OUTPUT=$(bash "$TESTBED" exec-c ./bin/ping "$@" 2>&1)
+  local rc=$?
+  set -e
+
+  if (( rc == 0 )); then
+    fail "$name succeeded, want failure"
   fi
 
   print_test_output
@@ -115,6 +130,69 @@ run_normal_echo_reply() {
   require_output "2 packets transmitted, 2 packets received"
   reject_output "Request timeout"
   reject_output "error"
+}
+
+run_ping_parameter_successes() {
+  reset_testbed
+
+  run_ping "count and minimum valid interval" -c 3 -i 0.002 -t 1 10.0.2.2
+  require_output "icmp_seq=0"
+  require_output "icmp_seq=1"
+  require_output "icmp_seq=2"
+  require_output "3 packets transmitted, 3 packets received"
+  reject_output "Request timeout"
+  reject_output "error"
+
+  run_ping "zero byte payload" -c 1 -s 0 -t 1 10.0.2.2
+  require_output "PING 10.0.2.2 (10.0.2.2): 0 data bytes"
+  require_output "8 bytes from 10.0.2.2: icmp_seq=0 ttl="
+  require_output "1 packets transmitted, 1 packets received"
+  reject_output "error"
+
+  run_ping "larger packet size" -c 1 -s 128 -t 1 10.0.2.2
+  require_output "PING 10.0.2.2 (10.0.2.2): 128 data bytes"
+  require_output "136 bytes from 10.0.2.2: icmp_seq=0 ttl="
+  require_output "1 packets transmitted, 1 packets received"
+  reject_output "error"
+
+  run_ping "explicit ttl reaches destination" -c 1 -m 3 -t 1 10.0.2.2
+  require_output "icmp_seq=0"
+  require_output "1 packets transmitted, 1 packets received"
+  reject_output "Time to live exceeded"
+  reject_output "error"
+
+  run_ping "minimum valid timeout succeeds" -c 1 -t 0.05 10.0.2.2
+  require_output "icmp_seq=0"
+  require_output "1 packets transmitted, 1 packets received"
+  reject_output "error"
+}
+
+run_ping_parameter_failures() {
+  reset_testbed
+
+  run_ping_failure "rejects missing host"
+  require_output "usage:"
+
+  run_ping_failure "rejects unknown flag" -z 10.0.2.2
+  require_output "flag provided but not defined"
+
+  run_ping_failure "rejects negative count" -c -1 10.0.2.2
+  require_output "count must be non negative"
+
+  run_ping_failure "rejects too small interval" -i 0.001 10.0.2.2
+  require_output "bad timing interval"
+
+  run_ping_failure "rejects negative packet size" -s -1 10.0.2.2
+  require_output "packet size must be non negative"
+
+  run_ping_failure "rejects too small timeout" -t 0.01 10.0.2.2
+  require_output "bad timeout"
+
+  run_ping_failure "rejects low ttl" -m 0 10.0.2.2
+  require_output "ttl must be in range 1..255"
+
+  run_ping_failure "rejects high ttl" -m 256 10.0.2.2
+  require_output "ttl must be in range 1..255"
 }
 
 run_ttl_exceeded_at_r1() {
@@ -262,6 +340,8 @@ cleanup() {
 trap cleanup EXIT
 
 run_normal_echo_reply
+run_ping_parameter_successes
+run_ping_parameter_failures
 run_ttl_exceeded_at_r1
 run_ttl_exceeded_at_r2
 run_destination_net_unreachable
