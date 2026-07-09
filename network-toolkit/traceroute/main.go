@@ -19,6 +19,7 @@ const (
 
 type probe struct {
 	hop    int
+	query  int
 	seq    uint16
 	sentAt time.Time
 }
@@ -27,26 +28,30 @@ type probeResult struct {
 	from    string
 	rtt     time.Duration
 	timeout bool
+	reached bool
 }
 
 type tracePrinter struct {
-	firstTTL     int
-	nextHop      int
-	printedCount int
-	nqueries     int
-	currentIP    string
+	firstTTL int
+	nextHop  int
 }
 
-func generateProbes(firstTTL, maxHops, nqueries int) <-chan probe {
+func generateProbes(done <-chan struct{}, firstTTL, maxHops, nqueries int) <-chan probe {
 	probes := make(chan probe, maxInflight)
 	go func() {
 		defer close(probes)
 		seq := uint16(0)
 		for hop := firstTTL; hop <= maxHops; hop++ {
-			for range nqueries {
-				probes <- probe{
-					hop: hop,
-					seq: seq,
+			for q := 0; q < nqueries; q++ {
+				p := probe{
+					hop:   hop,
+					query: q,
+					seq:   seq,
+				}
+				select {
+				case probes <- p:
+				case <-done:
+					return
 				}
 				seq++
 			}
@@ -68,7 +73,7 @@ func matchICMPProbe(packet icmpv4.Packet,
 		if !packet.From.Equal(targetIP) {
 			return 0, false, false
 		}
-		return seq, packet.From.Equal(targetIP), true
+		return seq, true, true
 	}
 
 	if !msg.IsError() {
@@ -93,43 +98,80 @@ func matchICMPProbe(packet icmpv4.Packet,
 	return seq, false, true
 }
 
-func (p *tracePrinter) print(results [][]probeResult, finalHop, maxHops int) bool {
+func (p *tracePrinter) print(results [][]*probeResult) bool {
 	for {
-		hopResults := results[p.nextHop-p.firstTTL]
-		if p.printedCount >= len(hopResults) {
-			return false
+		rowIndex := p.nextHop - p.firstTTL
+		if rowIndex < 0 || rowIndex >= len(results) {
+			return true
 		}
 
-		result := hopResults[p.printedCount]
-		if p.printedCount == 0 {
-			fmt.Printf("%2d ", p.nextHop)
-			p.currentIP = ""
+		row := results[rowIndex]
+		for _, result := range row {
+			if result == nil {
+				return false
+			}
 		}
-		if result.timeout {
-			fmt.Print(" *")
-		} else if p.currentIP == "" {
-			fmt.Printf(" %s (%s)  %.3f ms",
-				result.from, result.from, timeutil.DurationMillis(result.rtt))
-			p.currentIP = result.from
-		} else if result.from == p.currentIP {
-			fmt.Printf("  %.3f ms", timeutil.DurationMillis(result.rtt))
-		} else {
-			fmt.Printf("\n   %s (%s)  %.3f ms",
-				result.from, result.from, timeutil.DurationMillis(result.rtt))
-			p.currentIP = result.from
-		}
-		p.printedCount++
 
-		if p.printedCount < p.nqueries {
-			continue
+		fmt.Printf("%2d ", p.nextHop)
+
+		currentIP := ""
+		hopReached := false
+
+		for _, result := range row {
+			if result.reached {
+				hopReached = true
+			}
+
+			if result.timeout {
+				fmt.Print(" *")
+				continue
+			}
+
+			if currentIP == "" {
+				fmt.Printf(" %s (%s)  %.3f ms",
+					result.from, result.from, timeutil.DurationMillis(result.rtt))
+				currentIP = result.from
+			} else if result.from == currentIP {
+				fmt.Printf("  %.3f ms", timeutil.DurationMillis(result.rtt))
+			} else {
+				fmt.Printf("\n   %s (%s)  %.3f ms",
+					result.from, result.from, timeutil.DurationMillis(result.rtt))
+				currentIP = result.from
+			}
 		}
 
 		fmt.Println()
-		done := (finalHop != 0 && p.nextHop >= finalHop) || p.nextHop >= maxHops
+
 		p.nextHop++
-		p.printedCount = 0
-		p.currentIP = ""
-		return done
+		if hopReached {
+			return true
+		}
+	}
+}
+
+func recordReply(results [][]*probeResult, p probe, firstTTL int, packet icmpv4.Packet,
+	rtt time.Duration, reached bool) {
+
+	results[p.hop-firstTTL][p.query] = &probeResult{
+		from:    packet.From.String(),
+		rtt:     rtt,
+		reached: reached,
+	}
+}
+
+func expireInflight(inflight map[uint16]probe, results [][]*probeResult,
+	firstTTL int, timeout time.Duration) {
+
+	now := time.Now()
+	for seq, p := range inflight {
+		if now.Sub(p.sentAt) < timeout {
+			continue
+		}
+
+		results[p.hop-firstTTL][p.query] = &probeResult{
+			timeout: true,
+		}
+		delete(inflight, seq)
 	}
 }
 
@@ -143,14 +185,23 @@ func runICMPTraceroute(hostname string, target *net.IPAddr,
 
 	identifier := uint16(os.Getpid() & 0xffff)
 	targetIP := target.IP.To4()
+	if targetIP == nil {
+		return fmt.Errorf("target is not an IPv4 address: %s", target.IP)
+	}
 	payload := make([]byte, ICMPPayloadSize)
-	probes := generateProbes(firstTTL, maxHops, nqueries)
+	done := make(chan struct{})
+	defer close(done)
+	probes := generateProbes(done, firstTTL, maxHops, nqueries)
 	inflight := make(map[uint16]probe)
-	results := make([][]probeResult, maxHops-firstTTL+1)
+
+	results := make([][]*probeResult, maxHops-firstTTL+1)
+	for i := range results {
+		results[i] = make([]*probeResult, nqueries)
+	}
+
 	printer := tracePrinter{
 		firstTTL: firstTTL,
 		nextHop:  firstTTL,
-		nqueries: nqueries,
 	}
 	finalHop := 0
 
@@ -180,51 +231,30 @@ func runICMPTraceroute(hostname string, target *net.IPAddr,
 			inflight[p.seq] = p
 		}
 
-		if printer.print(results, finalHop, maxHops) {
-			return nil
-		}
-
-		if probes == nil && len(inflight) == 0 {
-			return nil
-		}
-
 		_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
 		packet, err := conn.Read()
 		if err != nil {
-			if isTimeout(err) {
-				continue
+			if !isTimeout(err) {
+				return fmt.Errorf("receive packet failed: %w", err)
 			}
-			return fmt.Errorf("receive packet failed: %w", err)
-		}
+		} else {
+			seq, reached, ok := matchICMPProbe(packet, targetIP, identifier)
+			if ok {
+				p, exists := inflight[seq]
+				if exists {
+					recordReply(results, p, firstTTL, packet, time.Since(p.sentAt), reached)
+					delete(inflight, seq)
 
-		seq, reached, ok := matchICMPProbe(packet, targetIP, identifier)
-		if !ok {
-			continue
-		}
-
-		p, ok := inflight[seq]
-		if !ok {
-			continue
-		}
-		results[p.hop-firstTTL] = append(results[p.hop-firstTTL], probeResult{
-			from: packet.From.String(),
-			rtt:  time.Since(p.sentAt),
-		})
-		delete(inflight, seq)
-
-		now := time.Now()
-		for seq, p := range inflight {
-			if now.Sub(p.sentAt) < timeout {
-				continue
+					if reached && (finalHop == 0 || p.hop < finalHop) {
+						finalHop = p.hop
+					}
+				}
 			}
-			results[p.hop-firstTTL] = append(results[p.hop-firstTTL], probeResult{timeout: true})
-			delete(inflight, seq)
 		}
 
-		if reached && (finalHop == 0 || p.hop < finalHop) {
-			finalHop = p.hop
-		}
-		if printer.print(results, finalHop, maxHops) {
+		expireInflight(inflight, results, firstTTL, timeout)
+
+		if printer.print(results) {
 			return nil
 		}
 	}
