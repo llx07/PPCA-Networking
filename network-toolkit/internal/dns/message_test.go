@@ -28,20 +28,20 @@ func dnsName(labels ...string) []byte {
 	return append(data, 0)
 }
 
-func wireQuestion(labels []string, typ Type, class Class) []byte {
+func wireQuestion(labels []string, Type Type, Class Class) []byte {
 	data := dnsName(labels...)
-	data = binary.BigEndian.AppendUint16(data, uint16(typ))
-	data = binary.BigEndian.AppendUint16(data, uint16(class))
+	data = binary.BigEndian.AppendUint16(data, uint16(Type))
+	data = binary.BigEndian.AppendUint16(data, uint16(Class))
 	return data
 }
 
-func wireRR(name []byte, typ Type, class Class, ttl uint32, rdata []byte) []byte {
-	data := append([]byte{}, name...)
-	data = binary.BigEndian.AppendUint16(data, uint16(typ))
-	data = binary.BigEndian.AppendUint16(data, uint16(class))
-	data = binary.BigEndian.AppendUint32(data, ttl)
-	data = binary.BigEndian.AppendUint16(data, uint16(len(rdata)))
-	return append(data, rdata...)
+func wireRR(Name []byte, Type Type, Class Class, TTL uint32, RData []byte) []byte {
+	data := append([]byte{}, Name...)
+	data = binary.BigEndian.AppendUint16(data, uint16(Type))
+	data = binary.BigEndian.AppendUint16(data, uint16(Class))
+	data = binary.BigEndian.AppendUint32(data, TTL)
+	data = binary.BigEndian.AppendUint16(data, uint16(len(RData)))
+	return append(data, RData...)
 }
 
 func TestMarshalQuery(t *testing.T) {
@@ -67,31 +67,31 @@ func TestMarshalRoundTrip(t *testing.T) {
 		RD:    true,
 		RA:    true,
 		RCode: NOERROR,
-		questions: []Question{{
-			name:  "example.com.",
-			typ:   A,
-			class: ClassIN,
+		Questions: []Question{{
+			Name:  "example.com.",
+			Type:  A,
+			Class: ClassIN,
 		}},
-		answers: []RR{{
-			name:  "example.com.",
-			typ:   A,
-			class: ClassIN,
-			ttl:   60,
-			rdata: net.IPv4(192, 0, 2, 1),
+		Answers: []RR{{
+			Name:  "example.com.",
+			Type:  A,
+			Class: ClassIN,
+			TTL:   60,
+			RData: net.IPv4(192, 0, 2, 1),
 		}},
-		authorities: []RR{{
-			name:  "example.com.",
-			typ:   NS,
-			class: ClassIN,
-			ttl:   300,
-			rdata: "ns1.example.com.",
+		Authorities: []RR{{
+			Name:  "example.com.",
+			Type:  NS,
+			Class: ClassIN,
+			TTL:   300,
+			RData: "ns1.example.com.",
 		}},
-		additionals: []RR{{
-			name:  "ns1.example.com.",
-			typ:   A,
-			class: ClassIN,
-			ttl:   300,
-			rdata: net.IPv4(192, 0, 2, 53),
+		Additionals: []RR{{
+			Name:  "ns1.example.com.",
+			Type:  A,
+			Class: ClassIN,
+			TTL:   300,
+			RData: net.IPv4(192, 0, 2, 53),
 		}},
 	}
 
@@ -108,17 +108,17 @@ func TestMarshalRoundTrip(t *testing.T) {
 	if parsed.ID != msg.ID || !parsed.QR || !parsed.AA || !parsed.RD || !parsed.RA || parsed.RCode != msg.RCode {
 		t.Fatalf("parsed header = %+v", parsed)
 	}
-	if !reflect.DeepEqual(parsed.questions, msg.questions) {
-		t.Fatalf("questions = %#v, want %#v", parsed.questions, msg.questions)
+	if !reflect.DeepEqual(parsed.Questions, msg.Questions) {
+		t.Fatalf("Questions = %#v, want %#v", parsed.Questions, msg.Questions)
 	}
-	if !parsed.answers[0].rdata.(net.IP).Equal(net.IPv4(192, 0, 2, 1)) {
-		t.Fatalf("answer rdata = %#v", parsed.answers[0].rdata)
+	if !parsed.Answers[0].RData.(net.IP).Equal(net.IPv4(192, 0, 2, 1)) {
+		t.Fatalf("answer RData = %#v", parsed.Answers[0].RData)
 	}
-	if parsed.authorities[0].rdata != "ns1.example.com." {
-		t.Fatalf("authority rdata = %#v", parsed.authorities[0].rdata)
+	if parsed.Authorities[0].RData != "ns1.example.com." {
+		t.Fatalf("authority RData = %#v", parsed.Authorities[0].RData)
 	}
-	if !parsed.additionals[0].rdata.(net.IP).Equal(net.IPv4(192, 0, 2, 53)) {
-		t.Fatalf("additional rdata = %#v", parsed.additionals[0].rdata)
+	if !parsed.Additionals[0].RData.(net.IP).Equal(net.IPv4(192, 0, 2, 53)) {
+		t.Fatalf("additional RData = %#v", parsed.Additionals[0].RData)
 	}
 }
 
@@ -138,24 +138,24 @@ func TestUnmarshalCompressedResponse(t *testing.T) {
 	if msg.ID != 0x1234 || !msg.QR || msg.Opcode != OpcodeQuery || !msg.RD || !msg.RA || msg.RCode != NOERROR {
 		t.Fatalf("header = %+v", msg)
 	}
-	if len(msg.questions) != 1 || len(msg.answers) != 2 || len(msg.authorities) != 0 || len(msg.additionals) != 0 {
+	if len(msg.Questions) != 1 || len(msg.Answers) != 2 || len(msg.Authorities) != 0 || len(msg.Additionals) != 0 {
 		t.Fatalf("section lengths = %d/%d/%d/%d",
-			len(msg.questions), len(msg.answers), len(msg.authorities), len(msg.additionals))
+			len(msg.Questions), len(msg.Answers), len(msg.Authorities), len(msg.Additionals))
 	}
-	if msg.questions[0] != (Question{name: "www.example.com.", typ: A, class: ClassIN}) {
-		t.Fatalf("question = %+v", msg.questions[0])
+	if msg.Questions[0] != (Question{Name: "www.example.com.", Type: A, Class: ClassIN}) {
+		t.Fatalf("question = %+v", msg.Questions[0])
 	}
-	if msg.answers[0].name != "www.example.com." || msg.answers[0].typ != A || msg.answers[0].ttl != 60 {
-		t.Fatalf("answer[0] = %+v", msg.answers[0])
+	if msg.Answers[0].Name != "www.example.com." || msg.Answers[0].Type != A || msg.Answers[0].TTL != 60 {
+		t.Fatalf("answer[0] = %+v", msg.Answers[0])
 	}
-	if !msg.answers[0].rdata.(net.IP).Equal(net.IPv4(192, 0, 2, 1)) {
-		t.Fatalf("answer[0] rdata = %#v", msg.answers[0].rdata)
+	if !msg.Answers[0].RData.(net.IP).Equal(net.IPv4(192, 0, 2, 1)) {
+		t.Fatalf("answer[0] RData = %#v", msg.Answers[0].RData)
 	}
-	if msg.answers[1].name != "alias.example.com." || msg.answers[1].typ != CNAME || msg.answers[1].ttl != 120 {
-		t.Fatalf("answer[1] = %+v", msg.answers[1])
+	if msg.Answers[1].Name != "alias.example.com." || msg.Answers[1].Type != CNAME || msg.Answers[1].TTL != 120 {
+		t.Fatalf("answer[1] = %+v", msg.Answers[1])
 	}
-	if msg.answers[1].rdata != "www.example.com." {
-		t.Fatalf("answer[1] rdata = %#v", msg.answers[1].rdata)
+	if msg.Answers[1].RData != "www.example.com." {
+		t.Fatalf("answer[1] RData = %#v", msg.Answers[1].RData)
 	}
 }
 
@@ -186,32 +186,32 @@ func TestRDataTypes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Unmarshal failed: %v", err)
 	}
-	if !msg.answers[0].rdata.(net.IP).Equal(net.IPv4(192, 0, 2, 1)) {
-		t.Fatalf("A rdata = %#v", msg.answers[0].rdata)
+	if !msg.Answers[0].RData.(net.IP).Equal(net.IPv4(192, 0, 2, 1)) {
+		t.Fatalf("A RData = %#v", msg.Answers[0].RData)
 	}
-	if !msg.answers[1].rdata.(net.IP).Equal(net.ParseIP("2001:db8::1")) {
-		t.Fatalf("AAAA rdata = %#v", msg.answers[1].rdata)
+	if !msg.Answers[1].RData.(net.IP).Equal(net.ParseIP("2001:db8::1")) {
+		t.Fatalf("AAAA RData = %#v", msg.Answers[1].RData)
 	}
-	if msg.answers[2].rdata != "target.example.com." {
-		t.Fatalf("CNAME rdata = %#v", msg.answers[2].rdata)
+	if msg.Answers[2].RData != "target.example.com." {
+		t.Fatalf("CNAME RData = %#v", msg.Answers[2].RData)
 	}
-	if msg.answers[3].rdata != "ns1.example.com." {
-		t.Fatalf("NS rdata = %#v", msg.answers[3].rdata)
+	if msg.Answers[3].RData != "ns1.example.com." {
+		t.Fatalf("NS RData = %#v", msg.Answers[3].RData)
 	}
-	if mx := msg.answers[4].rdata.(MXData); mx.preference != 10 || mx.exchange != "mail.example.com." {
-		t.Fatalf("MX rdata = %#v", mx)
+	if mx := msg.Answers[4].RData.(MXData); mx.Preference != 10 || mx.Exchange != "mail.example.com." {
+		t.Fatalf("MX RData = %#v", mx)
 	}
 	wantSOA := SOAData{
-		mname:   "ns1.example.com.",
-		rname:   "hostmaster.example.com.",
-		serial:  1,
-		refresh: 2,
-		retry:   3,
-		expire:  4,
-		minimum: 5,
+		MName:   "ns1.example.com.",
+		RName:   "hostmaster.example.com.",
+		Serial:  1,
+		Refresh: 2,
+		Retry:   3,
+		Expire:  4,
+		Minimum: 5,
 	}
-	if soa := msg.answers[5].rdata.(SOAData); soa != wantSOA {
-		t.Fatalf("SOA rdata = %#v, want %#v", soa, wantSOA)
+	if soa := msg.Answers[5].RData.(SOAData); soa != wantSOA {
+		t.Fatalf("SOA RData = %#v, want %#v", soa, wantSOA)
 	}
 
 	wire, err := msg.Marshal()
@@ -222,55 +222,55 @@ func TestRDataTypes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Unmarshal marshaled RData failed: %v", err)
 	}
-	if !parsed.answers[1].rdata.(net.IP).Equal(net.ParseIP("2001:db8::1")) {
-		t.Fatalf("round-trip AAAA rdata = %#v", parsed.answers[1].rdata)
+	if !parsed.Answers[1].RData.(net.IP).Equal(net.ParseIP("2001:db8::1")) {
+		t.Fatalf("round-trip AAAA RData = %#v", parsed.Answers[1].RData)
 	}
-	if mx := parsed.answers[4].rdata.(MXData); mx.preference != 10 || mx.exchange != "mail.example.com." {
-		t.Fatalf("round-trip MX rdata = %#v", mx)
+	if mx := parsed.Answers[4].RData.(MXData); mx.Preference != 10 || mx.Exchange != "mail.example.com." {
+		t.Fatalf("round-trip MX RData = %#v", mx)
 	}
-	if soa := parsed.answers[5].rdata.(SOAData); soa != wantSOA {
-		t.Fatalf("round-trip SOA rdata = %#v, want %#v", soa, wantSOA)
+	if soa := parsed.Answers[5].RData.(SOAData); soa != wantSOA {
+		t.Fatalf("round-trip SOA RData = %#v, want %#v", soa, wantSOA)
 	}
 }
 
 func TestMarshalErrors(t *testing.T) {
 	tests := []struct {
-		name string
+		Name string
 		msg  Message
 		err  string
 	}{
 		{
-			name: "empty label",
-			msg: Message{questions: []Question{{
-				name:  "bad..example",
-				typ:   A,
-				class: ClassIN,
+			Name: "empty label",
+			msg: Message{Questions: []Question{{
+				Name:  "bad..example",
+				Type:  A,
+				Class: ClassIN,
 			}}},
 			err: "invalid DNS label",
 		},
 		{
-			name: "long label",
-			msg: Message{questions: []Question{{
-				name:  strings.Repeat("a", 64) + ".example",
-				typ:   A,
-				class: ClassIN,
+			Name: "long label",
+			msg: Message{Questions: []Question{{
+				Name:  strings.Repeat("a", 64) + ".example",
+				Type:  A,
+				Class: ClassIN,
 			}}},
 			err: "invalid DNS label",
 		},
 		{
-			name: "rr data too long",
-			msg: Message{answers: []RR{{
-				name:  "example.com",
-				typ:   Type(65000),
-				class: ClassIN,
-				rdata: make([]byte, 0x10000),
+			Name: "rr data too long",
+			msg: Message{Answers: []RR{{
+				Name:  "example.com",
+				Type:  Type(65000),
+				Class: ClassIN,
+				RData: make([]byte, 0x10000),
 			}}},
 			err: "RR data too long",
 		},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(tt.Name, func(t *testing.T) {
 			_, err := tt.msg.Marshal()
 			if err == nil {
 				t.Fatal("Marshal succeeded, want error")
@@ -284,56 +284,56 @@ func TestMarshalErrors(t *testing.T) {
 
 func TestUnmarshalErrors(t *testing.T) {
 	tests := []struct {
-		name string
+		Name string
 		data []byte
 		err  string
 	}{
 		{
-			name: "short header",
+			Name: "short header",
 			data: []byte{1, 2, 3},
 			err:  "DNS message too short",
 		},
 		{
-			name: "truncated question",
+			Name: "truncated question",
 			data: dnsHeader(1, 0, 1, 0, 0, 0),
 			err:  "name data too short",
 		},
 		{
-			name: "truncated label",
+			Name: "truncated label",
 			data: append(dnsHeader(1, 0, 1, 0, 0, 0), 3, 'w', 'w'),
 			err:  "name data too short",
 		},
 		{
-			name: "invalid label",
+			Name: "invalid label",
 			data: append(dnsHeader(1, 0, 1, 0, 0, 0), 0x40, 0),
 			err:  "invalid name label",
 		},
 		{
-			name: "truncated rr data",
+			Name: "truncated rr data",
 			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
 				0, 0, byte(A), 0, byte(ClassIN), 0, 0, 0, 0, 0, 4, 192, 0, 2),
 			err: "RR data too short",
 		},
 		{
-			name: "bad A length",
+			Name: "bad A length",
 			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
 				wireRR(dnsName("example", "com"), A, ClassIN, 60, []byte{192, 0, 2})...),
 			err: "A record data length must be 4",
 		},
 		{
-			name: "bad AAAA length",
+			Name: "bad AAAA length",
 			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
 				wireRR(dnsName("example", "com"), AAAA, ClassIN, 60, []byte{192, 0, 2, 1})...),
 			err: "AAAA record data length must be 16",
 		},
 		{
-			name: "bad MX length",
+			Name: "bad MX length",
 			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
 				wireRR(dnsName("example", "com"), MX, ClassIN, 60, []byte{0, 10})...),
 			err: "MX record data too short",
 		},
 		{
-			name: "bad SOA length",
+			Name: "bad SOA length",
 			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
 				wireRR(dnsName("example", "com"), SOA, ClassIN, 60,
 					append(dnsName("ns1", "example", "com"), dnsName("hostmaster", "example", "com")...))...),
@@ -342,7 +342,7 @@ func TestUnmarshalErrors(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(tt.Name, func(t *testing.T) {
 			_, err := Unmarshal(tt.data)
 			if err == nil {
 				t.Fatal("Unmarshal succeeded, want error")

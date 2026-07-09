@@ -20,7 +20,7 @@ const (
 
 	NOERROR  RCode = 0
 	FORMERR  RCode = 1
-	SERVfAIL RCode = 2
+	SERVFAIL RCode = 2
 	NXDOMAIN RCode = 3
 
 	A     Type = 1
@@ -39,7 +39,7 @@ const (
 )
 
 const (
-	NameMaxRecurionDepth = 8
+	nameMaxRecursionDepth = 8
 )
 
 type Message struct {
@@ -52,56 +52,56 @@ type Message struct {
 	RA          bool
 	Z           uint8
 	RCode       RCode
-	questions   []Question
-	answers     []RR
-	authorities []RR
-	additionals []RR
+	Questions   []Question
+	Answers     []RR
+	Authorities []RR
+	Additionals []RR
 }
 
 type Question struct {
-	name  string
-	typ   Type
-	class Class
+	Name  string
+	Type  Type
+	Class Class
 }
 
 type RR struct {
-	name  string
-	typ   Type
-	class Class
-	ttl   uint32
-	rdata any
+	Name  string
+	Type  Type
+	Class Class
+	TTL   uint32
+	RData any
 }
 
 type MXData struct {
-	preference uint16
-	exchange   string
+	Preference uint16
+	Exchange   string
 }
 
 type SOAData struct {
-	mname   string
-	rname   string
-	serial  uint32
-	refresh uint32
-	retry   uint32
-	expire  uint32
-	minimum uint32
+	MName   string
+	RName   string
+	Serial  uint32
+	Refresh uint32
+	Retry   uint32
+	Expire  uint32
+	Minimum uint32
 }
 
 func NewQuery(id uint16, name string, typ Type) Message {
 	return Message{
 		ID:     id,
 		Opcode: OpcodeQuery,
-		questions: []Question{{
-			name:  name,
-			typ:   typ,
-			class: ClassIN,
+		Questions: []Question{{
+			Name:  name,
+			Type:  typ,
+			Class: ClassIN,
 		}},
 	}
 }
 
 func parseName(data []byte, offset, dep int) (int, string, error) {
-	if dep >= NameMaxRecurionDepth {
-		return 0, "", fmt.Errorf("name recursion too deep, max = %d", NameMaxRecurionDepth)
+	if dep >= nameMaxRecursionDepth {
+		return 0, "", fmt.Errorf("name recursion too deep, max = %d", nameMaxRecursionDepth)
 	}
 
 	name := ""
@@ -124,7 +124,7 @@ func parseName(data []byte, offset, dep int) (int, string, error) {
 			return now + 2 - offset, name + ptrName, nil
 		} else if (data[now] & 0xC0) != 0 {
 			return 0, "", errors.New("invalid name label")
-		} else if data[now] == 0x00 { // name ends
+		} else if data[now] == 0x00 { // Name ends
 			now += 1
 			break
 		} else {
@@ -180,8 +180,8 @@ func parseRData(data []byte, rrStart, rdataStart int, typ Type, raw []byte) (any
 			return nil, err
 		}
 		return MXData{
-			preference: binary.BigEndian.Uint16(raw[0:2]),
-			exchange:   exchange,
+			Preference: binary.BigEndian.Uint16(raw[0:2]),
+			Exchange:   exchange,
 		}, nil
 	case SOA:
 		n, mname, err := parseName(data, rdataStart, 0)
@@ -197,13 +197,13 @@ func parseRData(data []byte, rrStart, rdataStart int, typ Type, raw []byte) (any
 			return nil, errors.New("SOA record data too short")
 		}
 		return SOAData{
-			mname:   mname,
-			rname:   rname,
-			serial:  binary.BigEndian.Uint32(data[fieldsStart : fieldsStart+4]),
-			refresh: binary.BigEndian.Uint32(data[fieldsStart+4 : fieldsStart+8]),
-			retry:   binary.BigEndian.Uint32(data[fieldsStart+8 : fieldsStart+12]),
-			expire:  binary.BigEndian.Uint32(data[fieldsStart+12 : fieldsStart+16]),
-			minimum: binary.BigEndian.Uint32(data[fieldsStart+16 : fieldsStart+20]),
+			MName:   mname,
+			RName:   rname,
+			Serial:  binary.BigEndian.Uint32(data[fieldsStart : fieldsStart+4]),
+			Refresh: binary.BigEndian.Uint32(data[fieldsStart+4 : fieldsStart+8]),
+			Retry:   binary.BigEndian.Uint32(data[fieldsStart+8 : fieldsStart+12]),
+			Expire:  binary.BigEndian.Uint32(data[fieldsStart+12 : fieldsStart+16]),
+			Minimum: binary.BigEndian.Uint32(data[fieldsStart+16 : fieldsStart+20]),
 		}, nil
 	default:
 		return append([]byte(nil), raw...), nil
@@ -254,44 +254,44 @@ func Unmarshal(data []byte) (Message, error) {
 		RA:          ((flag >> 7) & 1) == 1,
 		Z:           uint8((flag >> 4) & 0x7),
 		RCode:       RCode(flag & 0xf),
-		questions:   make([]Question, binary.BigEndian.Uint16(data[4:6])),
-		answers:     make([]RR, binary.BigEndian.Uint16(data[6:8])),
-		authorities: make([]RR, binary.BigEndian.Uint16(data[8:10])),
-		additionals: make([]RR, binary.BigEndian.Uint16(data[10:12])),
+		Questions:   make([]Question, binary.BigEndian.Uint16(data[4:6])),
+		Answers:     make([]RR, binary.BigEndian.Uint16(data[6:8])),
+		Authorities: make([]RR, binary.BigEndian.Uint16(data[8:10])),
+		Additionals: make([]RR, binary.BigEndian.Uint16(data[10:12])),
 	}
 
 	offset := 12 // size of header
 
-	for i := 0; i < len(msg.questions); i++ {
+	for i := 0; i < len(msg.Questions); i++ {
 		n, question, err := parseQuestion(data, offset)
 		if err != nil {
 			return Message{}, err
 		}
-		msg.questions[i] = question
+		msg.Questions[i] = question
 		offset += n
 	}
-	for i := 0; i < len(msg.answers); i++ {
+	for i := 0; i < len(msg.Answers); i++ {
 		n, RR, err := parseRR(data, offset)
 		if err != nil {
 			return Message{}, err
 		}
-		msg.answers[i] = RR
+		msg.Answers[i] = RR
 		offset += n
 	}
-	for i := 0; i < len(msg.authorities); i++ {
+	for i := 0; i < len(msg.Authorities); i++ {
 		n, RR, err := parseRR(data, offset)
 		if err != nil {
 			return Message{}, err
 		}
-		msg.authorities[i] = RR
+		msg.Authorities[i] = RR
 		offset += n
 	}
-	for i := 0; i < len(msg.additionals); i++ {
+	for i := 0; i < len(msg.Additionals); i++ {
 		n, RR, err := parseRR(data, offset)
 		if err != nil {
 			return Message{}, err
 		}
-		msg.additionals[i] = RR
+		msg.Additionals[i] = RR
 		offset += n
 	}
 
@@ -316,12 +316,12 @@ func marshalName(name string) ([]byte, error) {
 }
 
 func marshalQuestion(q Question) ([]byte, error) {
-	data, err := marshalName(q.name)
+	data, err := marshalName(q.Name)
 	if err != nil {
 		return nil, err
 	}
-	data = binary.BigEndian.AppendUint16(data, uint16(q.typ))
-	data = binary.BigEndian.AppendUint16(data, uint16(q.class))
+	data = binary.BigEndian.AppendUint16(data, uint16(q.Type))
+	data = binary.BigEndian.AppendUint16(data, uint16(q.Class))
 	return data, nil
 }
 
@@ -358,8 +358,8 @@ func marshalRData(typ Type, rdata any) ([]byte, error) {
 		if !ok {
 			return nil, errors.New("MX record data must be MXData")
 		}
-		data := binary.BigEndian.AppendUint16(nil, mx.preference)
-		name, err := marshalName(mx.exchange)
+		data := binary.BigEndian.AppendUint16(nil, mx.Preference)
+		name, err := marshalName(mx.Exchange)
 		if err != nil {
 			return nil, err
 		}
@@ -369,20 +369,20 @@ func marshalRData(typ Type, rdata any) ([]byte, error) {
 		if !ok {
 			return nil, errors.New("SOA record data must be SOAData")
 		}
-		data, err := marshalName(soa.mname)
+		data, err := marshalName(soa.MName)
 		if err != nil {
 			return nil, err
 		}
-		rname, err := marshalName(soa.rname)
+		rname, err := marshalName(soa.RName)
 		if err != nil {
 			return nil, err
 		}
 		data = append(data, rname...)
-		data = binary.BigEndian.AppendUint32(data, soa.serial)
-		data = binary.BigEndian.AppendUint32(data, soa.refresh)
-		data = binary.BigEndian.AppendUint32(data, soa.retry)
-		data = binary.BigEndian.AppendUint32(data, soa.expire)
-		data = binary.BigEndian.AppendUint32(data, soa.minimum)
+		data = binary.BigEndian.AppendUint32(data, soa.Serial)
+		data = binary.BigEndian.AppendUint32(data, soa.Refresh)
+		data = binary.BigEndian.AppendUint32(data, soa.Retry)
+		data = binary.BigEndian.AppendUint32(data, soa.Expire)
+		data = binary.BigEndian.AppendUint32(data, soa.Minimum)
 		return data, nil
 	default:
 		raw, ok := rdata.([]byte)
@@ -394,31 +394,31 @@ func marshalRData(typ Type, rdata any) ([]byte, error) {
 }
 
 func marshalRR(rr RR) ([]byte, error) {
-	data, err := marshalName(rr.name)
+	data, err := marshalName(rr.Name)
 	if err != nil {
 		return nil, err
 	}
 
-	rdata, err := marshalRData(rr.typ, rr.rdata)
+	rdata, err := marshalRData(rr.Type, rr.RData)
 	if err != nil {
 		return nil, err
 	}
 	if len(rdata) > 0xffff {
 		return nil, errors.New("RR data too long")
 	}
-	data = binary.BigEndian.AppendUint16(data, uint16(rr.typ))
-	data = binary.BigEndian.AppendUint16(data, uint16(rr.class))
-	data = binary.BigEndian.AppendUint32(data, rr.ttl)
+	data = binary.BigEndian.AppendUint16(data, uint16(rr.Type))
+	data = binary.BigEndian.AppendUint16(data, uint16(rr.Class))
+	data = binary.BigEndian.AppendUint32(data, rr.TTL)
 	data = binary.BigEndian.AppendUint16(data, uint16(len(rdata)))
 	data = append(data, rdata...)
 	return data, nil
 }
 
 func (m Message) Marshal() ([]byte, error) {
-	if len(m.questions) > 0xffff ||
-		len(m.answers) > 0xffff ||
-		len(m.authorities) > 0xffff ||
-		len(m.additionals) > 0xffff {
+	if len(m.Questions) > 0xffff ||
+		len(m.Answers) > 0xffff ||
+		len(m.Authorities) > 0xffff ||
+		len(m.Additionals) > 0xffff {
 		return nil, errors.New("too many DNS records")
 	}
 
@@ -446,33 +446,33 @@ func (m Message) Marshal() ([]byte, error) {
 	flag |= uint16(m.RCode & 0xf)
 
 	binary.BigEndian.PutUint16(data[2:4], flag)
-	binary.BigEndian.PutUint16(data[4:6], uint16(len(m.questions)))
-	binary.BigEndian.PutUint16(data[6:8], uint16(len(m.answers)))
-	binary.BigEndian.PutUint16(data[8:10], uint16(len(m.authorities)))
-	binary.BigEndian.PutUint16(data[10:12], uint16(len(m.additionals)))
+	binary.BigEndian.PutUint16(data[4:6], uint16(len(m.Questions)))
+	binary.BigEndian.PutUint16(data[6:8], uint16(len(m.Answers)))
+	binary.BigEndian.PutUint16(data[8:10], uint16(len(m.Authorities)))
+	binary.BigEndian.PutUint16(data[10:12], uint16(len(m.Additionals)))
 
-	for _, q := range m.questions {
+	for _, q := range m.Questions {
 		encoded, err := marshalQuestion(q)
 		if err != nil {
 			return nil, err
 		}
 		data = append(data, encoded...)
 	}
-	for _, rr := range m.answers {
+	for _, rr := range m.Answers {
 		encoded, err := marshalRR(rr)
 		if err != nil {
 			return nil, err
 		}
 		data = append(data, encoded...)
 	}
-	for _, rr := range m.authorities {
+	for _, rr := range m.Authorities {
 		encoded, err := marshalRR(rr)
 		if err != nil {
 			return nil, err
 		}
 		data = append(data, encoded...)
 	}
-	for _, rr := range m.additionals {
+	for _, rr := range m.Additionals {
 		encoded, err := marshalRR(rr)
 		if err != nil {
 			return nil, err

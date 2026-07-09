@@ -44,5 +44,7 @@ func Query(server net.IP, msg Message) (Message, error) {
 	if resp.ID != msg.ID {
 		return Message{}, fmt.Errorf("dns response id mismatch: got %d, want %d", resp.ID, msg.ID)
 	}
+
+	// TODO handle TC here
 	return resp, nil
 }
