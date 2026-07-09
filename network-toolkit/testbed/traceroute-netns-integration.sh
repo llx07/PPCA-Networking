@@ -6,13 +6,41 @@ cd "$(dirname "$0")/.."
 source ./testbed/netns-common.sh
 parse_common_flags "$@"
 
+TRACE_USE_ICMP=0
+TRACE_MODE_NAME=""
+
+prepare_trace_testbed() {
+  reset_testbed
+  if (( TRACE_USE_ICMP == 1 )); then
+    bash "$TESTBED" udp-drop-on
+  fi
+}
+
+traceroute_args() {
+  if (( TRACE_USE_ICMP == 1 )); then
+    echo "-I"
+  fi
+}
+
+run_each_trace_mode() {
+  local test_fn="$1"
+
+  TRACE_USE_ICMP=1
+  TRACE_MODE_NAME="with -I"
+  "$test_fn"
+
+  TRACE_USE_ICMP=0
+  TRACE_MODE_NAME="without -I"
+  "$test_fn"
+}
+
 run_traceroute() {
   local name="$1"
   shift
 
-  echo "==> $name"
+  echo "==> $TRACE_MODE_NAME: $name"
   set +e
-  TEST_OUTPUT=$(bash "$TESTBED" exec-c ./bin/traceroute -I "$@" 2>&1)
+  TEST_OUTPUT=$(bash "$TESTBED" exec-c ./bin/traceroute $(traceroute_args) "$@" 2>&1)
   local rc=$?
   set -e
 
@@ -27,9 +55,9 @@ run_traceroute_failure() {
   local name="$1"
   shift
 
-  echo "==> $name"
+  echo "==> $TRACE_MODE_NAME: $name"
   set +e
-  TEST_OUTPUT=$(bash "$TESTBED" exec-c ./bin/traceroute -I "$@" 2>&1)
+  TEST_OUTPUT=$(bash "$TESTBED" exec-c ./bin/traceroute $(traceroute_args) "$@" 2>&1)
   local rc=$?
   set -e
 
@@ -41,8 +69,7 @@ run_traceroute_failure() {
 }
 
 run_normal_icmp_trace() {
-  reset_testbed
-  bash "$TESTBED" udp-drop-on
+  prepare_trace_testbed
 
   run_traceroute "normal ICMP traceroute" -m 5 -q 2 -w 1 10.0.2.2
   require_output "traceroute to 10.0.2.2 (10.0.2.2), 5 hops max"
@@ -54,8 +81,7 @@ run_normal_icmp_trace() {
 }
 
 run_first_ttl() {
-  reset_testbed
-  bash "$TESTBED" udp-drop-on
+  prepare_trace_testbed
 
   run_traceroute "first ttl starts at r2" -f 2 -m 4 -q 1 -w 1 10.0.2.2
   reject_regex '^ 1 '
@@ -66,8 +92,7 @@ run_first_ttl() {
 }
 
 run_max_hops_stops_before_destination() {
-  reset_testbed
-  bash "$TESTBED" udp-drop-on
+  prepare_trace_testbed
 
   run_traceroute "max hops stops before destination" -m 2 -q 1 -w 1 10.0.2.2
   require_regex '^ 1  10\.0\.1\.1 \(10\.0\.1\.1\).* ms$'
@@ -78,8 +103,7 @@ run_max_hops_stops_before_destination() {
 }
 
 run_silent_timeout() {
-  reset_testbed
-  bash "$TESTBED" udp-drop-on
+  prepare_trace_testbed
   bash "$TESTBED" server-ignore-on
 
   run_traceroute "silent timeout" -m 4 -q 2 -w 0.2 10.0.2.2
@@ -92,8 +116,7 @@ run_silent_timeout() {
 }
 
 run_destination_net_unreachable() {
-  reset_testbed
-  bash "$TESTBED" udp-drop-on
+  prepare_trace_testbed
 
   run_traceroute "destination net unreachable" -m 4 -q 1 -w 1 10.0.3.2
   require_output "traceroute to 10.0.3.2 (10.0.3.2), 4 hops max"
@@ -105,8 +128,7 @@ run_destination_net_unreachable() {
 }
 
 run_administratively_prohibited() {
-  reset_testbed
-  bash "$TESTBED" udp-drop-on
+  prepare_trace_testbed
   bash "$TESTBED" prohibit-on
 
   run_traceroute "administratively prohibited" -m 4 -q 1 -w 1 10.0.4.2
@@ -119,8 +141,7 @@ run_administratively_prohibited() {
 }
 
 run_destination_host_unreachable() {
-  reset_testbed
-  bash "$TESTBED" udp-drop-on
+  prepare_trace_testbed
 
   run_traceroute "destination host unreachable" -m 4 -q 1 -w 8 10.0.2.99
   require_output "traceroute to 10.0.2.99 (10.0.2.99), 4 hops max"
@@ -133,8 +154,7 @@ run_destination_host_unreachable() {
 }
 
 run_duplicate_delay() {
-  reset_testbed
-  bash "$TESTBED" udp-drop-on
+  prepare_trace_testbed
   bash "$TESTBED" exec-r2 tc qdisc replace dev eth1 root netem \
     delay 80ms duplicate 100%
 
@@ -147,8 +167,7 @@ run_duplicate_delay() {
 }
 
 run_parameter_failures() {
-  reset_testbed
-  bash "$TESTBED" udp-drop-on
+  prepare_trace_testbed
 
   run_traceroute_failure "rejects missing host"
   require_output "usage:"
@@ -170,18 +189,17 @@ run_parameter_failures() {
 }
 
 run_multiple_traceroute_processes() {
-  reset_testbed
-  bash "$TESTBED" udp-drop-on
-  echo "==> multiple traceroute process at same time"
+  prepare_trace_testbed
+  echo "==> $TRACE_MODE_NAME: multiple traceroute process at same time"
 
   local tmp1 tmp2
   tmp1=$(mktemp)
   tmp2=$(mktemp)
 
   set +e
-  bash "$TESTBED" exec-c ./bin/traceroute -I -m 5 -q 1 -w 1 10.0.2.2 >"$tmp1" 2>&1 &
+  bash "$TESTBED" exec-c ./bin/traceroute $(traceroute_args) -m 5 -q 1 -w 1 10.0.2.2 >"$tmp1" 2>&1 &
   local pid1=$!
-  bash "$TESTBED" exec-c ./bin/traceroute -I -m 5 -q 1 -w 1 10.0.2.2 >"$tmp2" 2>&1 &
+  bash "$TESTBED" exec-c ./bin/traceroute $(traceroute_args) -m 5 -q 1 -w 1 10.0.2.2 >"$tmp2" 2>&1 &
   local pid2=$!
   wait "$pid1"
   local rc1=$?
@@ -206,15 +224,15 @@ $(cat "$tmp2")"
 
 netns_test_setup
 
-run_normal_icmp_trace
-run_first_ttl
-run_max_hops_stops_before_destination
-run_silent_timeout
-run_destination_net_unreachable
-run_destination_host_unreachable
-run_administratively_prohibited
-run_duplicate_delay
-run_parameter_failures
-run_multiple_traceroute_processes
+run_each_trace_mode run_normal_icmp_trace
+run_each_trace_mode run_first_ttl
+run_each_trace_mode run_max_hops_stops_before_destination
+run_each_trace_mode run_silent_timeout
+run_each_trace_mode run_destination_net_unreachable
+run_each_trace_mode run_destination_host_unreachable
+run_each_trace_mode run_administratively_prohibited
+run_each_trace_mode run_duplicate_delay
+run_each_trace_mode run_parameter_failures
+run_each_trace_mode run_multiple_traceroute_processes
 
 echo "traceroute netns integration tests passed"
