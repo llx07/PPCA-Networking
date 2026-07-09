@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 )
 
@@ -61,7 +62,22 @@ type RR struct {
 	typ   uint16
 	class uint16
 	ttl   uint32
-	data  []byte
+	rdata any
+}
+
+type MXData struct {
+	preference uint16
+	exchange   string
+}
+
+type SOAData struct {
+	mname   string
+	rname   string
+	serial  uint32
+	refresh uint32
+	retry   uint32
+	expire  uint32
+	minimum uint32
 }
 
 func parseName(data []byte, offset, dep int) (int, string, error) {
@@ -118,6 +134,63 @@ func parseQuestion(data []byte, offset int) (int, Question, error) {
 	class := binary.BigEndian.Uint16(data[offset+n+2 : offset+n+4])
 	return n + 4, Question{name, typ, class}, nil
 }
+func parseRData(data []byte, rrStart, rdataStart int, typ uint16, raw []byte) (any, error) {
+	switch typ {
+	case A:
+		if len(raw) != 4 {
+			return nil, errors.New("A record data length must be 4")
+		}
+		return net.IP(append([]byte(nil), raw...)), nil
+	case AAAA:
+		if len(raw) != 16 {
+			return nil, errors.New("AAAA record data length must be 16")
+		}
+		return net.IP(append([]byte(nil), raw...)), nil
+	case CNAME, NS:
+		_, name, err := parseName(data, rdataStart, 0)
+		if err != nil {
+			return nil, err
+		}
+		return name, nil
+	case MX:
+		if len(raw) < 3 {
+			return nil, errors.New("MX record data too short")
+		}
+		_, exchange, err := parseName(data, rdataStart+2, 0)
+		if err != nil {
+			return nil, err
+		}
+		return MXData{
+			preference: binary.BigEndian.Uint16(raw[0:2]),
+			exchange:   exchange,
+		}, nil
+	case SOA:
+		n, mname, err := parseName(data, rdataStart, 0)
+		if err != nil {
+			return nil, err
+		}
+		n2, rname, err := parseName(data, rdataStart+n, 0)
+		if err != nil {
+			return nil, err
+		}
+		fieldsStart := rdataStart + n + n2
+		if fieldsStart+20 > rrStart+10+len(raw) {
+			return nil, errors.New("SOA record data too short")
+		}
+		return SOAData{
+			mname:   mname,
+			rname:   rname,
+			serial:  binary.BigEndian.Uint32(data[fieldsStart : fieldsStart+4]),
+			refresh: binary.BigEndian.Uint32(data[fieldsStart+4 : fieldsStart+8]),
+			retry:   binary.BigEndian.Uint32(data[fieldsStart+8 : fieldsStart+12]),
+			expire:  binary.BigEndian.Uint32(data[fieldsStart+12 : fieldsStart+16]),
+			minimum: binary.BigEndian.Uint32(data[fieldsStart+16 : fieldsStart+20]),
+		}, nil
+	default:
+		return append([]byte(nil), raw...), nil
+	}
+}
+
 func parseRR(data []byte, offset int) (int, RR, error) {
 	n, name, err := parseName(data, offset, 0)
 	if err != nil {
@@ -135,10 +208,15 @@ func parseRR(data []byte, offset int) (int, RR, error) {
 		return 0, RR{}, errors.New("RR data too short")
 	}
 
-	copiedData := make([]byte, dataLength)
-	copy(copiedData, data[offset+n+10:offset+n+10+int(dataLength)])
+	rdataStart := offset + n + 10
+	raw := data[rdataStart : rdataStart+int(dataLength)]
 
-	return n + 10 + int(dataLength), RR{name, typ, class, ttl, copiedData}, nil
+	rdata, err := parseRData(data, offset+n, rdataStart, typ, raw)
+	if err != nil {
+		return 0, RR{}, err
+	}
+
+	return n + 10 + int(dataLength), RR{name, typ, class, ttl, rdata}, nil
 }
 
 func Unmarshal(data []byte) (Message, error) {
@@ -228,19 +306,92 @@ func marshalQuestion(q Question) ([]byte, error) {
 	return data, nil
 }
 
+func marshalRData(typ uint16, rdata any) ([]byte, error) {
+	switch typ {
+	case A:
+		ip, ok := rdata.(net.IP)
+		if !ok {
+			return nil, errors.New("A record data must be net.IP")
+		}
+		ip = ip.To4()
+		if ip == nil {
+			return nil, errors.New("A record data must be IPv4")
+		}
+		return append([]byte(nil), ip...), nil
+	case AAAA:
+		ip, ok := rdata.(net.IP)
+		if !ok {
+			return nil, errors.New("AAAA record data must be net.IP")
+		}
+		ip = ip.To16()
+		if ip == nil || ip.To4() != nil {
+			return nil, errors.New("AAAA record data must be IPv6")
+		}
+		return append([]byte(nil), ip...), nil
+	case CNAME, NS:
+		name, ok := rdata.(string)
+		if !ok {
+			return nil, errors.New("domain record data must be string")
+		}
+		return marshalName(name)
+	case MX:
+		mx, ok := rdata.(MXData)
+		if !ok {
+			return nil, errors.New("MX record data must be MXData")
+		}
+		data := binary.BigEndian.AppendUint16(nil, mx.preference)
+		name, err := marshalName(mx.exchange)
+		if err != nil {
+			return nil, err
+		}
+		return append(data, name...), nil
+	case SOA:
+		soa, ok := rdata.(SOAData)
+		if !ok {
+			return nil, errors.New("SOA record data must be SOAData")
+		}
+		data, err := marshalName(soa.mname)
+		if err != nil {
+			return nil, err
+		}
+		rname, err := marshalName(soa.rname)
+		if err != nil {
+			return nil, err
+		}
+		data = append(data, rname...)
+		data = binary.BigEndian.AppendUint32(data, soa.serial)
+		data = binary.BigEndian.AppendUint32(data, soa.refresh)
+		data = binary.BigEndian.AppendUint32(data, soa.retry)
+		data = binary.BigEndian.AppendUint32(data, soa.expire)
+		data = binary.BigEndian.AppendUint32(data, soa.minimum)
+		return data, nil
+	default:
+		raw, ok := rdata.([]byte)
+		if !ok {
+			return nil, errors.New("unknown record data must be []byte")
+		}
+		return append([]byte(nil), raw...), nil
+	}
+}
+
 func marshalRR(rr RR) ([]byte, error) {
 	data, err := marshalName(rr.name)
 	if err != nil {
 		return nil, err
 	}
-	if len(rr.data) > 0xffff {
+
+	rdata, err := marshalRData(rr.typ, rr.rdata)
+	if err != nil {
+		return nil, err
+	}
+	if len(rdata) > 0xffff {
 		return nil, errors.New("RR data too long")
 	}
 	data = binary.BigEndian.AppendUint16(data, rr.typ)
 	data = binary.BigEndian.AppendUint16(data, rr.class)
 	data = binary.BigEndian.AppendUint32(data, rr.ttl)
-	data = binary.BigEndian.AppendUint16(data, uint16(len(rr.data)))
-	data = append(data, rr.data...)
+	data = binary.BigEndian.AppendUint16(data, uint16(len(rdata)))
+	data = append(data, rdata...)
 	return data, nil
 }
 

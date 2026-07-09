@@ -2,6 +2,7 @@ package dnsmsg
 
 import (
 	"encoding/binary"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -85,21 +86,21 @@ func TestMarshalRoundTrip(t *testing.T) {
 			typ:   A,
 			class: 1,
 			ttl:   60,
-			data:  []byte{192, 0, 2, 1},
+			rdata: net.IPv4(192, 0, 2, 1),
 		}},
 		authorities: []RR{{
 			name:  "example.com.",
 			typ:   NS,
 			class: 1,
 			ttl:   300,
-			data:  dnsName("ns1", "example", "com"),
+			rdata: "ns1.example.com.",
 		}},
 		additionals: []RR{{
 			name:  "ns1.example.com.",
 			typ:   A,
 			class: 1,
 			ttl:   300,
-			data:  []byte{192, 0, 2, 53},
+			rdata: net.IPv4(192, 0, 2, 53),
 		}},
 	}
 
@@ -119,14 +120,14 @@ func TestMarshalRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(parsed.questions, msg.questions) {
 		t.Fatalf("questions = %#v, want %#v", parsed.questions, msg.questions)
 	}
-	if !reflect.DeepEqual(parsed.answers, msg.answers) {
-		t.Fatalf("answers = %#v, want %#v", parsed.answers, msg.answers)
+	if !parsed.answers[0].rdata.(net.IP).Equal(net.IPv4(192, 0, 2, 1)) {
+		t.Fatalf("answer rdata = %#v", parsed.answers[0].rdata)
 	}
-	if !reflect.DeepEqual(parsed.authorities, msg.authorities) {
-		t.Fatalf("authorities = %#v, want %#v", parsed.authorities, msg.authorities)
+	if parsed.authorities[0].rdata != "ns1.example.com." {
+		t.Fatalf("authority rdata = %#v", parsed.authorities[0].rdata)
 	}
-	if !reflect.DeepEqual(parsed.additionals, msg.additionals) {
-		t.Fatalf("additionals = %#v, want %#v", parsed.additionals, msg.additionals)
+	if !parsed.additionals[0].rdata.(net.IP).Equal(net.IPv4(192, 0, 2, 53)) {
+		t.Fatalf("additional rdata = %#v", parsed.additionals[0].rdata)
 	}
 }
 
@@ -156,19 +157,88 @@ func TestUnmarshalCompressedResponse(t *testing.T) {
 	if msg.answers[0].name != "www.example.com." || msg.answers[0].typ != A || msg.answers[0].ttl != 60 {
 		t.Fatalf("answer[0] = %+v", msg.answers[0])
 	}
-	if got := binary.BigEndian.Uint32(msg.answers[0].data); got != 0xc0000201 {
-		t.Fatalf("answer[0] data = %#x", got)
+	if !msg.answers[0].rdata.(net.IP).Equal(net.IPv4(192, 0, 2, 1)) {
+		t.Fatalf("answer[0] rdata = %#v", msg.answers[0].rdata)
 	}
 	if msg.answers[1].name != "alias.example.com." || msg.answers[1].typ != CNAME || msg.answers[1].ttl != 120 {
 		t.Fatalf("answer[1] = %+v", msg.answers[1])
 	}
-	if !reflect.DeepEqual(msg.answers[1].data, compressedQuestionName) {
-		t.Fatalf("answer[1] data = %#v", msg.answers[1].data)
+	if msg.answers[1].rdata != "www.example.com." {
+		t.Fatalf("answer[1] rdata = %#v", msg.answers[1].rdata)
+	}
+}
+
+func TestRDataTypes(t *testing.T) {
+	soaRData := dnsName("ns1", "example", "com")
+	soaRData = append(soaRData, dnsName("hostmaster", "example", "com")...)
+	soaRData = binary.BigEndian.AppendUint32(soaRData, 1)
+	soaRData = binary.BigEndian.AppendUint32(soaRData, 2)
+	soaRData = binary.BigEndian.AppendUint32(soaRData, 3)
+	soaRData = binary.BigEndian.AppendUint32(soaRData, 4)
+	soaRData = binary.BigEndian.AppendUint32(soaRData, 5)
+
+	mxRData := binary.BigEndian.AppendUint16(nil, 10)
+	mxRData = append(mxRData, dnsName("mail", "example", "com")...)
+
+	data := dnsHeader(0x1234, 0x8180, 0, 6, 0, 0)
+	data = append(data, wireRR(dnsName("a", "example", "com"), A, 1, 60, []byte{192, 0, 2, 1})...)
+	data = append(data, wireRR(dnsName("aaaa", "example", "com"), AAAA, 1, 60,
+		net.ParseIP("2001:db8::1").To16())...)
+	data = append(data, wireRR(dnsName("alias", "example", "com"), CNAME, 1, 60,
+		dnsName("target", "example", "com"))...)
+	data = append(data, wireRR(dnsName("example", "com"), NS, 1, 60,
+		dnsName("ns1", "example", "com"))...)
+	data = append(data, wireRR(dnsName("example", "com"), MX, 1, 60, mxRData)...)
+	data = append(data, wireRR(dnsName("example", "com"), SOA, 1, 60, soaRData)...)
+
+	msg, err := Unmarshal(data)
+	if err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+	if !msg.answers[0].rdata.(net.IP).Equal(net.IPv4(192, 0, 2, 1)) {
+		t.Fatalf("A rdata = %#v", msg.answers[0].rdata)
+	}
+	if !msg.answers[1].rdata.(net.IP).Equal(net.ParseIP("2001:db8::1")) {
+		t.Fatalf("AAAA rdata = %#v", msg.answers[1].rdata)
+	}
+	if msg.answers[2].rdata != "target.example.com." {
+		t.Fatalf("CNAME rdata = %#v", msg.answers[2].rdata)
+	}
+	if msg.answers[3].rdata != "ns1.example.com." {
+		t.Fatalf("NS rdata = %#v", msg.answers[3].rdata)
+	}
+	if mx := msg.answers[4].rdata.(MXData); mx.preference != 10 || mx.exchange != "mail.example.com." {
+		t.Fatalf("MX rdata = %#v", mx)
+	}
+	wantSOA := SOAData{
+		mname:   "ns1.example.com.",
+		rname:   "hostmaster.example.com.",
+		serial:  1,
+		refresh: 2,
+		retry:   3,
+		expire:  4,
+		minimum: 5,
+	}
+	if soa := msg.answers[5].rdata.(SOAData); soa != wantSOA {
+		t.Fatalf("SOA rdata = %#v, want %#v", soa, wantSOA)
 	}
 
-	data[len(data)-1] = 0xff
-	if msg.answers[1].data[1] != 0x0c {
-		t.Fatal("RR data aliases input buffer")
+	wire, err := msg.Marshal()
+	if err != nil {
+		t.Fatalf("Marshal parsed RData failed: %v", err)
+	}
+	parsed, err := Unmarshal(wire)
+	if err != nil {
+		t.Fatalf("Unmarshal marshaled RData failed: %v", err)
+	}
+	if !parsed.answers[1].rdata.(net.IP).Equal(net.ParseIP("2001:db8::1")) {
+		t.Fatalf("round-trip AAAA rdata = %#v", parsed.answers[1].rdata)
+	}
+	if mx := parsed.answers[4].rdata.(MXData); mx.preference != 10 || mx.exchange != "mail.example.com." {
+		t.Fatalf("round-trip MX rdata = %#v", mx)
+	}
+	if soa := parsed.answers[5].rdata.(SOAData); soa != wantSOA {
+		t.Fatalf("round-trip SOA rdata = %#v, want %#v", soa, wantSOA)
 	}
 }
 
@@ -200,9 +270,9 @@ func TestMarshalErrors(t *testing.T) {
 			name: "rr data too long",
 			msg: Message{answers: []RR{{
 				name:  "example.com",
-				typ:   A,
+				typ:   65000,
 				class: 1,
-				data:  make([]byte, 0x10000),
+				rdata: make([]byte, 0x10000),
 			}}},
 			err: "RR data too long",
 		},
@@ -252,6 +322,31 @@ func TestUnmarshalErrors(t *testing.T) {
 			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
 				0, 0, A, 0, 1, 0, 0, 0, 0, 0, 4, 192, 0, 2),
 			err: "RR data too short",
+		},
+		{
+			name: "bad A length",
+			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
+				wireRR(dnsName("example", "com"), A, 1, 60, []byte{192, 0, 2})...),
+			err: "A record data length must be 4",
+		},
+		{
+			name: "bad AAAA length",
+			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
+				wireRR(dnsName("example", "com"), AAAA, 1, 60, []byte{192, 0, 2, 1})...),
+			err: "AAAA record data length must be 16",
+		},
+		{
+			name: "bad MX length",
+			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
+				wireRR(dnsName("example", "com"), MX, 1, 60, []byte{0, 10})...),
+			err: "MX record data too short",
+		},
+		{
+			name: "bad SOA length",
+			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
+				wireRR(dnsName("example", "com"), SOA, 1, 60,
+					append(dnsName("ns1", "example", "com"), dnsName("hostmaster", "example", "com")...))...),
+			err: "SOA record data too short",
 		},
 	}
 
