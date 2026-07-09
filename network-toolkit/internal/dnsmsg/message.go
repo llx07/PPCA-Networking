@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 const (
@@ -198,4 +199,116 @@ func Unmarshal(data []byte) (Message, error) {
 	}
 
 	return msg, nil
+}
+
+func marshalName(name string) ([]byte, error) {
+	name = strings.TrimSuffix(name, ".")
+	if name == "" {
+		return []byte{0}, nil
+	}
+
+	var data []byte
+	for _, label := range strings.Split(name, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return nil, errors.New("invalid DNS label")
+		}
+		data = append(data, byte(len(label)))
+		data = append(data, label...)
+	}
+	return append(data, 0), nil
+}
+
+func marshalQuestion(q Question) ([]byte, error) {
+	data, err := marshalName(q.name)
+	if err != nil {
+		return nil, err
+	}
+	data = binary.BigEndian.AppendUint16(data, q.typ)
+	data = binary.BigEndian.AppendUint16(data, q.class)
+	return data, nil
+}
+
+func marshalRR(rr RR) ([]byte, error) {
+	data, err := marshalName(rr.name)
+	if err != nil {
+		return nil, err
+	}
+	if len(rr.data) > 0xffff {
+		return nil, errors.New("RR data too long")
+	}
+	data = binary.BigEndian.AppendUint16(data, rr.typ)
+	data = binary.BigEndian.AppendUint16(data, rr.class)
+	data = binary.BigEndian.AppendUint32(data, rr.ttl)
+	data = binary.BigEndian.AppendUint16(data, uint16(len(rr.data)))
+	data = append(data, rr.data...)
+	return data, nil
+}
+
+func (m Message) Marshal() ([]byte, error) {
+	if len(m.questions) > 0xffff ||
+		len(m.answers) > 0xffff ||
+		len(m.authorities) > 0xffff ||
+		len(m.additionals) > 0xffff {
+		return nil, errors.New("too many DNS records")
+	}
+
+	data := make([]byte, 12)
+	binary.BigEndian.PutUint16(data[0:2], m.ID)
+
+	var flag uint16
+	if m.QR {
+		flag |= 1 << 15
+	}
+	flag |= uint16(m.Opcode&0xf) << 11
+	if m.AA {
+		flag |= 1 << 10
+	}
+	if m.TC {
+		flag |= 1 << 9
+	}
+	if m.RD {
+		flag |= 1 << 8
+	}
+	if m.RA {
+		flag |= 1 << 7
+	}
+	flag |= uint16(m.Z&0x7) << 4
+	flag |= uint16(m.RCode & 0xf)
+
+	binary.BigEndian.PutUint16(data[2:4], flag)
+	binary.BigEndian.PutUint16(data[4:6], uint16(len(m.questions)))
+	binary.BigEndian.PutUint16(data[6:8], uint16(len(m.answers)))
+	binary.BigEndian.PutUint16(data[8:10], uint16(len(m.authorities)))
+	binary.BigEndian.PutUint16(data[10:12], uint16(len(m.additionals)))
+
+	for _, q := range m.questions {
+		encoded, err := marshalQuestion(q)
+		if err != nil {
+			return nil, err
+		}
+		data = append(data, encoded...)
+	}
+	for _, rr := range m.answers {
+		encoded, err := marshalRR(rr)
+		if err != nil {
+			return nil, err
+		}
+		data = append(data, encoded...)
+	}
+	for _, rr := range m.authorities {
+		encoded, err := marshalRR(rr)
+		if err != nil {
+			return nil, err
+		}
+		data = append(data, encoded...)
+	}
+	for _, rr := range m.additionals {
+		encoded, err := marshalRR(rr)
+		if err != nil {
+			return nil, err
+		}
+		data = append(data, encoded...)
+	}
+
+	return data, nil
 }
