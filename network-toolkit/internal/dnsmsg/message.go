@@ -8,27 +8,34 @@ import (
 	"strings"
 )
 
+type Opcode uint8
+type RCode uint8
+type Type uint16
+type Class uint16
+
 const (
-	OpcodeQuery  = 0
-	OpcodeIQuery = 1
-	OpcodeStatus = 2
+	OpcodeQuery  Opcode = 0
+	OpcodeIQuery Opcode = 1
+	OpcodeStatus Opcode = 2
 
-	NOERROR  = 0
-	FORMERR  = 1
-	SERVfAIL = 2
-	NXDOMAIN = 3
+	NOERROR  RCode = 0
+	FORMERR  RCode = 1
+	SERVfAIL RCode = 2
+	NXDOMAIN RCode = 3
 
-	A     = 1
-	NS    = 2
-	CNAME = 5
-	SOA   = 6
-	WKS   = 11
-	PTR   = 12
-	HINFO = 13
-	MX    = 15
-	AAAA  = 28
-	AXFR  = 252
-	ANY   = 255
+	A     Type = 1
+	NS    Type = 2
+	CNAME Type = 5
+	SOA   Type = 6
+	WKS   Type = 11
+	PTR   Type = 12
+	HINFO Type = 13
+	MX    Type = 15
+	AAAA  Type = 28
+	AXFR  Type = 252
+	ANY   Type = 255
+
+	ClassIN Class = 1
 )
 
 const (
@@ -38,13 +45,13 @@ const (
 type Message struct {
 	ID          uint16
 	QR          bool
-	Opcode      uint8
+	Opcode      Opcode
 	AA          bool
 	TC          bool
 	RD          bool
 	RA          bool
 	Z           uint8
-	RCode       uint8
+	RCode       RCode
 	questions   []Question
 	answers     []RR
 	authorities []RR
@@ -53,14 +60,14 @@ type Message struct {
 
 type Question struct {
 	name  string
-	typ   uint16
-	class uint16
+	typ   Type
+	class Class
 }
 
 type RR struct {
 	name  string
-	typ   uint16
-	class uint16
+	typ   Type
+	class Class
 	ttl   uint32
 	rdata any
 }
@@ -130,11 +137,11 @@ func parseQuestion(data []byte, offset int) (int, Question, error) {
 	if offset+n+4 > len(data) {
 		return 0, Question{}, errors.New("question data too short")
 	}
-	typ := binary.BigEndian.Uint16(data[offset+n : offset+n+2])
-	class := binary.BigEndian.Uint16(data[offset+n+2 : offset+n+4])
+	typ := Type(binary.BigEndian.Uint16(data[offset+n : offset+n+2]))
+	class := Class(binary.BigEndian.Uint16(data[offset+n+2 : offset+n+4]))
 	return n + 4, Question{name, typ, class}, nil
 }
-func parseRData(data []byte, rrStart, rdataStart int, typ uint16, raw []byte) (any, error) {
+func parseRData(data []byte, rrStart, rdataStart int, typ Type, raw []byte) (any, error) {
 	switch typ {
 	case A:
 		if len(raw) != 4 {
@@ -199,8 +206,8 @@ func parseRR(data []byte, offset int) (int, RR, error) {
 	if offset+n+10 > len(data) {
 		return 0, RR{}, errors.New("RR data too short")
 	}
-	typ := binary.BigEndian.Uint16(data[offset+n : offset+n+2])
-	class := binary.BigEndian.Uint16(data[offset+n+2 : offset+n+4])
+	typ := Type(binary.BigEndian.Uint16(data[offset+n : offset+n+2]))
+	class := Class(binary.BigEndian.Uint16(data[offset+n+2 : offset+n+4]))
 	ttl := binary.BigEndian.Uint32(data[offset+n+4 : offset+n+8])
 	dataLength := binary.BigEndian.Uint16(data[offset+n+8 : offset+n+10])
 
@@ -228,13 +235,13 @@ func Unmarshal(data []byte) (Message, error) {
 	msg := Message{
 		ID:          binary.BigEndian.Uint16(data[:2]),
 		QR:          (flag >> 15) == 1,
-		Opcode:      uint8((flag >> 11) & 0xf),
+		Opcode:      Opcode((flag >> 11) & 0xf),
 		AA:          ((flag >> 10) & 1) == 1,
 		TC:          ((flag >> 9) & 1) == 1,
 		RD:          ((flag >> 8) & 1) == 1,
 		RA:          ((flag >> 7) & 1) == 1,
 		Z:           uint8((flag >> 4) & 0x7),
-		RCode:       uint8(flag & 0xf),
+		RCode:       RCode(flag & 0xf),
 		questions:   make([]Question, binary.BigEndian.Uint16(data[4:6])),
 		answers:     make([]RR, binary.BigEndian.Uint16(data[6:8])),
 		authorities: make([]RR, binary.BigEndian.Uint16(data[8:10])),
@@ -301,12 +308,12 @@ func marshalQuestion(q Question) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	data = binary.BigEndian.AppendUint16(data, q.typ)
-	data = binary.BigEndian.AppendUint16(data, q.class)
+	data = binary.BigEndian.AppendUint16(data, uint16(q.typ))
+	data = binary.BigEndian.AppendUint16(data, uint16(q.class))
 	return data, nil
 }
 
-func marshalRData(typ uint16, rdata any) ([]byte, error) {
+func marshalRData(typ Type, rdata any) ([]byte, error) {
 	switch typ {
 	case A:
 		ip, ok := rdata.(net.IP)
@@ -387,8 +394,8 @@ func marshalRR(rr RR) ([]byte, error) {
 	if len(rdata) > 0xffff {
 		return nil, errors.New("RR data too long")
 	}
-	data = binary.BigEndian.AppendUint16(data, rr.typ)
-	data = binary.BigEndian.AppendUint16(data, rr.class)
+	data = binary.BigEndian.AppendUint16(data, uint16(rr.typ))
+	data = binary.BigEndian.AppendUint16(data, uint16(rr.class))
 	data = binary.BigEndian.AppendUint32(data, rr.ttl)
 	data = binary.BigEndian.AppendUint16(data, uint16(len(rdata)))
 	data = append(data, rdata...)

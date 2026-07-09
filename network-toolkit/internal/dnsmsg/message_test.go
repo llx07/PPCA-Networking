@@ -28,17 +28,17 @@ func dnsName(labels ...string) []byte {
 	return append(data, 0)
 }
 
-func wireQuestion(labels []string, typ, class uint16) []byte {
+func wireQuestion(labels []string, typ Type, class Class) []byte {
 	data := dnsName(labels...)
-	data = binary.BigEndian.AppendUint16(data, typ)
-	data = binary.BigEndian.AppendUint16(data, class)
+	data = binary.BigEndian.AppendUint16(data, uint16(typ))
+	data = binary.BigEndian.AppendUint16(data, uint16(class))
 	return data
 }
 
-func wireRR(name []byte, typ, class uint16, ttl uint32, rdata []byte) []byte {
+func wireRR(name []byte, typ Type, class Class, ttl uint32, rdata []byte) []byte {
 	data := append([]byte{}, name...)
-	data = binary.BigEndian.AppendUint16(data, typ)
-	data = binary.BigEndian.AppendUint16(data, class)
+	data = binary.BigEndian.AppendUint16(data, uint16(typ))
+	data = binary.BigEndian.AppendUint16(data, uint16(class))
 	data = binary.BigEndian.AppendUint32(data, ttl)
 	data = binary.BigEndian.AppendUint16(data, uint16(len(rdata)))
 	return append(data, rdata...)
@@ -52,7 +52,7 @@ func TestMarshalQuery(t *testing.T) {
 		questions: []Question{{
 			name:  "www.example.com.",
 			typ:   A,
-			class: 1,
+			class: ClassIN,
 		}},
 	}
 
@@ -62,7 +62,7 @@ func TestMarshalQuery(t *testing.T) {
 	}
 
 	want := dnsHeader(0x1234, 0x0100, 1, 0, 0, 0)
-	want = append(want, wireQuestion([]string{"www", "example", "com"}, A, 1)...)
+	want = append(want, wireQuestion([]string{"www", "example", "com"}, A, ClassIN)...)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("wire = %#v, want %#v", got, want)
 	}
@@ -79,26 +79,26 @@ func TestMarshalRoundTrip(t *testing.T) {
 		questions: []Question{{
 			name:  "example.com.",
 			typ:   A,
-			class: 1,
+			class: ClassIN,
 		}},
 		answers: []RR{{
 			name:  "example.com.",
 			typ:   A,
-			class: 1,
+			class: ClassIN,
 			ttl:   60,
 			rdata: net.IPv4(192, 0, 2, 1),
 		}},
 		authorities: []RR{{
 			name:  "example.com.",
 			typ:   NS,
-			class: 1,
+			class: ClassIN,
 			ttl:   300,
 			rdata: "ns1.example.com.",
 		}},
 		additionals: []RR{{
 			name:  "ns1.example.com.",
 			typ:   A,
-			class: 1,
+			class: ClassIN,
 			ttl:   300,
 			rdata: net.IPv4(192, 0, 2, 53),
 		}},
@@ -133,11 +133,11 @@ func TestMarshalRoundTrip(t *testing.T) {
 
 func TestUnmarshalCompressedResponse(t *testing.T) {
 	data := dnsHeader(0x1234, 0x8180, 1, 2, 0, 0)
-	data = append(data, wireQuestion([]string{"www", "example", "com"}, A, 1)...)
+	data = append(data, wireQuestion([]string{"www", "example", "com"}, A, ClassIN)...)
 
 	compressedQuestionName := []byte{0xc0, 0x0c}
-	data = append(data, wireRR(compressedQuestionName, A, 1, 60, []byte{192, 0, 2, 1})...)
-	data = append(data, wireRR(dnsName("alias", "example", "com"), CNAME, 1, 120, compressedQuestionName)...)
+	data = append(data, wireRR(compressedQuestionName, A, ClassIN, 60, []byte{192, 0, 2, 1})...)
+	data = append(data, wireRR(dnsName("alias", "example", "com"), CNAME, ClassIN, 120, compressedQuestionName)...)
 
 	msg, err := Unmarshal(data)
 	if err != nil {
@@ -151,7 +151,7 @@ func TestUnmarshalCompressedResponse(t *testing.T) {
 		t.Fatalf("section lengths = %d/%d/%d/%d",
 			len(msg.questions), len(msg.answers), len(msg.authorities), len(msg.additionals))
 	}
-	if msg.questions[0] != (Question{name: "www.example.com.", typ: A, class: 1}) {
+	if msg.questions[0] != (Question{name: "www.example.com.", typ: A, class: ClassIN}) {
 		t.Fatalf("question = %+v", msg.questions[0])
 	}
 	if msg.answers[0].name != "www.example.com." || msg.answers[0].typ != A || msg.answers[0].ttl != 60 {
@@ -181,15 +181,15 @@ func TestRDataTypes(t *testing.T) {
 	mxRData = append(mxRData, dnsName("mail", "example", "com")...)
 
 	data := dnsHeader(0x1234, 0x8180, 0, 6, 0, 0)
-	data = append(data, wireRR(dnsName("a", "example", "com"), A, 1, 60, []byte{192, 0, 2, 1})...)
-	data = append(data, wireRR(dnsName("aaaa", "example", "com"), AAAA, 1, 60,
+	data = append(data, wireRR(dnsName("a", "example", "com"), A, ClassIN, 60, []byte{192, 0, 2, 1})...)
+	data = append(data, wireRR(dnsName("aaaa", "example", "com"), AAAA, ClassIN, 60,
 		net.ParseIP("2001:db8::1").To16())...)
-	data = append(data, wireRR(dnsName("alias", "example", "com"), CNAME, 1, 60,
+	data = append(data, wireRR(dnsName("alias", "example", "com"), CNAME, ClassIN, 60,
 		dnsName("target", "example", "com"))...)
-	data = append(data, wireRR(dnsName("example", "com"), NS, 1, 60,
+	data = append(data, wireRR(dnsName("example", "com"), NS, ClassIN, 60,
 		dnsName("ns1", "example", "com"))...)
-	data = append(data, wireRR(dnsName("example", "com"), MX, 1, 60, mxRData)...)
-	data = append(data, wireRR(dnsName("example", "com"), SOA, 1, 60, soaRData)...)
+	data = append(data, wireRR(dnsName("example", "com"), MX, ClassIN, 60, mxRData)...)
+	data = append(data, wireRR(dnsName("example", "com"), SOA, ClassIN, 60, soaRData)...)
 
 	msg, err := Unmarshal(data)
 	if err != nil {
@@ -253,7 +253,7 @@ func TestMarshalErrors(t *testing.T) {
 			msg: Message{questions: []Question{{
 				name:  "bad..example",
 				typ:   A,
-				class: 1,
+				class: ClassIN,
 			}}},
 			err: "invalid DNS label",
 		},
@@ -262,7 +262,7 @@ func TestMarshalErrors(t *testing.T) {
 			msg: Message{questions: []Question{{
 				name:  strings.Repeat("a", 64) + ".example",
 				typ:   A,
-				class: 1,
+				class: ClassIN,
 			}}},
 			err: "invalid DNS label",
 		},
@@ -270,8 +270,8 @@ func TestMarshalErrors(t *testing.T) {
 			name: "rr data too long",
 			msg: Message{answers: []RR{{
 				name:  "example.com",
-				typ:   65000,
-				class: 1,
+				typ:   Type(65000),
+				class: ClassIN,
 				rdata: make([]byte, 0x10000),
 			}}},
 			err: "RR data too long",
@@ -320,31 +320,31 @@ func TestUnmarshalErrors(t *testing.T) {
 		{
 			name: "truncated rr data",
 			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
-				0, 0, A, 0, 1, 0, 0, 0, 0, 0, 4, 192, 0, 2),
+				0, 0, byte(A), 0, byte(ClassIN), 0, 0, 0, 0, 0, 4, 192, 0, 2),
 			err: "RR data too short",
 		},
 		{
 			name: "bad A length",
 			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
-				wireRR(dnsName("example", "com"), A, 1, 60, []byte{192, 0, 2})...),
+				wireRR(dnsName("example", "com"), A, ClassIN, 60, []byte{192, 0, 2})...),
 			err: "A record data length must be 4",
 		},
 		{
 			name: "bad AAAA length",
 			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
-				wireRR(dnsName("example", "com"), AAAA, 1, 60, []byte{192, 0, 2, 1})...),
+				wireRR(dnsName("example", "com"), AAAA, ClassIN, 60, []byte{192, 0, 2, 1})...),
 			err: "AAAA record data length must be 16",
 		},
 		{
 			name: "bad MX length",
 			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
-				wireRR(dnsName("example", "com"), MX, 1, 60, []byte{0, 10})...),
+				wireRR(dnsName("example", "com"), MX, ClassIN, 60, []byte{0, 10})...),
 			err: "MX record data too short",
 		},
 		{
 			name: "bad SOA length",
 			data: append(dnsHeader(1, 0, 0, 1, 0, 0),
-				wireRR(dnsName("example", "com"), SOA, 1, 60,
+				wireRR(dnsName("example", "com"), SOA, ClassIN, 60,
 					append(dnsName("ns1", "example", "com"), dnsName("hostmaster", "example", "com")...))...),
 			err: "SOA record data too short",
 		},
@@ -364,7 +364,7 @@ func TestUnmarshalErrors(t *testing.T) {
 }
 
 func TestUnmarshalRejectsPointerLoop(t *testing.T) {
-	data := append(dnsHeader(1, 0, 1, 0, 0, 0), 0xc0, 0x0c, 0, A, 0, 1)
+	data := append(dnsHeader(1, 0, 1, 0, 0, 0), 0xc0, 0x0c, 0, byte(A), 0, byte(ClassIN))
 
 	_, err := Unmarshal(data)
 	if err == nil {
