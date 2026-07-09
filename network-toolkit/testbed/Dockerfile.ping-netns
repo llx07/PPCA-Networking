@@ -1,0 +1,14 @@
+FROM golang:1.25-bookworm
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+      iproute2 \
+      iputils-ping \
+      zsh \
+      ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace/network-toolkit
+COPY . .
+
+CMD ["bash", "testbed/ping-netns-integration.sh"]
