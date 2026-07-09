@@ -17,7 +17,7 @@ import (
 
 const (
 	ICMPPayloadSize = 20
-	UDPPayloadSize  = 12
+	UDPPayloadSize  = 32
 	UDPBasePort     = 33434
 	maxInflight     = 16
 )
@@ -111,7 +111,7 @@ func matchICMPProbe(packet icmpv4.Packet,
 	return seq, false, true
 }
 
-func matchUDPProbe(packet icmpv4.Packet, targetIP net.IP) (seq uint16, reached bool, ok bool) {
+func matchUDPProbe(packet icmpv4.Packet, targetIP net.IP, sourcePort int) (seq uint16, reached bool, ok bool) {
 	msg := packet.Message
 	if !msg.IsError() {
 		return 0, false, false
@@ -122,6 +122,10 @@ func matchUDPProbe(packet icmpv4.Packet, targetIP net.IP) (seq uint16, reached b
 		return 0, false, false
 	}
 	if len(innerIP.Payload) < 8 {
+		return 0, false, false
+	}
+
+	if int(binary.BigEndian.Uint16(innerIP.Payload[0:2])) != sourcePort {
 		return 0, false, false
 	}
 
@@ -211,6 +215,7 @@ func newUDPTransport(target *net.IPAddr, targetIP net.IP) (traceTransport, error
 
 	payload := make([]byte, UDPPayloadSize)
 	packetConn := ipv4.NewPacketConn(conn)
+	sourcePort := conn.LocalAddr().(*net.UDPAddr).Port
 	return traceTransport{
 		packetSize: 20 + 8 + UDPPayloadSize,
 		close:      conn.Close,
@@ -223,7 +228,7 @@ func newUDPTransport(target *net.IPAddr, targetIP net.IP) (traceTransport, error
 			return err
 		},
 		match: func(packet icmpv4.Packet) (uint16, bool, bool) {
-			return matchUDPProbe(packet, targetIP)
+			return matchUDPProbe(packet, targetIP, sourcePort)
 		},
 	}, nil
 }
