@@ -1,4 +1,4 @@
-package dnsmsg
+package dns
 
 import (
 	"encoding/binary"
@@ -85,6 +85,18 @@ type SOAData struct {
 	retry   uint32
 	expire  uint32
 	minimum uint32
+}
+
+func NewQuery(id uint16, name string, typ Type) Message {
+	return Message{
+		ID:     id,
+		Opcode: OpcodeQuery,
+		questions: []Question{{
+			name:  name,
+			typ:   typ,
+			class: ClassIN,
+		}},
+	}
 }
 
 func parseName(data []byte, offset, dep int) (int, string, error) {

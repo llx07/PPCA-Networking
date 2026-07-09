@@ -5,3 +5,4 @@ set -e
 mkdir -p bin
 go build -o bin/ping ./ping
 go build -o bin/traceroute ./traceroute
+go build -o bin/dnsresolver ./dnsresolver

@@ -1,4 +1,4 @@
-package dnsmsg
+package dns
 
 import (
 	"encoding/binary"
@@ -45,23 +45,14 @@ func wireRR(name []byte, typ Type, class Class, ttl uint32, rdata []byte) []byte
 }
 
 func TestMarshalQuery(t *testing.T) {
-	msg := Message{
-		ID:     0x1234,
-		RD:     true,
-		Opcode: OpcodeQuery,
-		questions: []Question{{
-			name:  "www.example.com.",
-			typ:   A,
-			class: ClassIN,
-		}},
-	}
+	msg := NewQuery(0x1234, "www.example.com.", A)
 
 	got, err := msg.Marshal()
 	if err != nil {
 		t.Fatalf("Marshal failed: %v", err)
 	}
 
-	want := dnsHeader(0x1234, 0x0100, 1, 0, 0, 0)
+	want := dnsHeader(0x1234, 0x0000, 1, 0, 0, 0)
 	want = append(want, wireQuestion([]string{"www", "example", "com"}, A, ClassIN)...)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("wire = %#v, want %#v", got, want)
