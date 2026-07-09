@@ -149,6 +149,21 @@ netem_off() {
   ip netns exec "$R2" tc qdisc del dev eth1 root 2>/dev/null || true
 }
 
+udp_drop_on() {
+  require_root
+  ip netns exec "$C" iptables -A OUTPUT -p udp -j DROP
+  ip netns exec "$R1" iptables -A FORWARD -p udp -j DROP
+  ip netns exec "$R2" iptables -A FORWARD -p udp -j DROP
+  ip netns exec "$S" iptables -A INPUT -p udp -j DROP
+}
+
+udp_drop_off() {
+  require_root
+  for ns in "$C" "$R1" "$R2" "$S"; do
+    ip netns exec "$ns" iptables -F 2>/dev/null || true
+  done
+}
+
 tcpdump_c() {
   require_root
   ip netns exec "$C" tcpdump -ni eth0 icmp -vv
@@ -198,6 +213,12 @@ case "${1:-}" in
   netem-off)
     netem_off
     ;;
+  udp-drop-on)
+    udp_drop_on
+    ;;
+  udp-drop-off)
+    udp_drop_off
+    ;;
   tcpdump-c)
     tcpdump_c
     ;;
@@ -221,6 +242,9 @@ usage:
 
   sudo $0 netem-on
   sudo $0 netem-off
+
+  sudo $0 udp-drop-on
+  sudo $0 udp-drop-off
 
   sudo $0 tcpdump-c
 EOF

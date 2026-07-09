@@ -1,0 +1,15 @@
+FROM golang:1.25-bookworm
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+      iproute2 \
+      iptables \
+      iputils-ping \
+      zsh \
+      ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace/network-toolkit
+COPY . .
+
+CMD ["bash", "testbed/traceroute-netns-integration.sh"]

@@ -1,0 +1,25 @@
+#!/bin/zsh
+
+set -e
+unsetopt bg_nice
+
+docker build -f testbed/Dockerfile.ping-netns \
+  -t network-toolkit-ping-netns . &
+pid_ping=$!
+
+docker build -f testbed/Dockerfile.traceroute-netns \
+  -t network-toolkit-traceroute-netns . &
+pid_traceroute=$!
+
+rc=0
+
+wait "$pid_ping" || rc=$?
+wait "$pid_traceroute" || rc=$?
+
+if [ "$rc" -ne 0 ]; then
+  echo "docker build failed" >&2
+  exit "$rc"
+fi
+
+docker run --rm --privileged network-toolkit-ping-netns
+docker run --rm --privileged network-toolkit-traceroute-netns

@@ -3,90 +3,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-TESTBED=./testbed/netns-testbed.sh
-VERBOSE=0
-
-usage() {
-  cat >&2 <<EOF
-usage: $0 [-v]
-
-  -v    print each test command output
-EOF
-}
-
-while getopts ":vh" opt; do
-  case "$opt" in
-    v)
-      VERBOSE=1
-      ;;
-    h)
-      usage
-      exit 0
-      ;;
-    \?)
-      usage
-      exit 2
-      ;;
-  esac
-done
-shift $((OPTIND - 1))
-
-if (( $# != 0 )); then
-  usage
-  exit 2
-fi
-
-fail() {
-  echo "FAIL: $1" >&2
-  if [[ -n "${TEST_OUTPUT:-}" ]]; then
-    echo "--- output ---" >&2
-    echo "$TEST_OUTPUT" >&2
-  fi
-  exit 1
-}
-
-require_root() {
-  if [[ "$(id -u)" -ne 0 ]]; then
-    fail "netns ping tests require root; run directly as root or inside a privileged container"
-  fi
-}
-
-require_output() {
-  local needle="$1"
-  if [[ "$TEST_OUTPUT" != *"$needle"* ]]; then
-    fail "missing expected output: $needle"
-  fi
-}
-
-require_any_output() {
-  local needle
-  for needle in "$@"; do
-    if [[ "$TEST_OUTPUT" == *"$needle"* ]]; then
-      return
-    fi
-  done
-  fail "missing all expected output variants: $*"
-}
-
-reject_output() {
-  local needle="$1"
-  if [[ "$TEST_OUTPUT" == *"$needle"* ]]; then
-    fail "unexpected output: $needle"
-  fi
-}
-
-print_test_output() {
-  if (( VERBOSE == 0 )); then
-    return
-  fi
-
-  echo "--- output ---"
-  echo "$TEST_OUTPUT"
-}
-
-reset_testbed() {
-  bash "$TESTBED" reset >/dev/null
-}
+source ./testbed/netns-common.sh
+parse_common_flags "$@"
 
 run_ping() {
   local name="$1"
@@ -330,14 +248,7 @@ $(cat "$tmp2")"
   rm -f "$tmp1" "$tmp2"
 }
 
-require_root
-./build
-go test ./...
-
-cleanup() {
-  bash "$TESTBED" down >/dev/null 2>&1 || true
-}
-trap cleanup EXIT
+netns_test_setup
 
 run_normal_echo_reply
 run_ping_parameter_successes
