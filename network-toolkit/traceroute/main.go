@@ -238,7 +238,7 @@ func main() {
 	var timeout float64
 	var firstTTL int
 	flag.IntVar(&maxHops, "m", 30, "max_hops")
-	flag.IntVar(&nqueries, "n", 3, "nqueries")
+	flag.IntVar(&nqueries, "q", 3, "nqueries")
 	flag.Float64Var(&timeout, "w", 3.0, "timeout")
 	flag.Bool("I", false, "ICMP Echo mode")
 	flag.IntVar(&firstTTL, "f", 1, "first TTL")
