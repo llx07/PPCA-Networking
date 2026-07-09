@@ -155,7 +155,7 @@ func runICMPTraceroute(hostname string, target *net.IPAddr,
 	finalHop := 0
 
 	fmt.Printf("traceroute to %s (%s), %d hops max, %d byte packets\n",
-		hostname, target.IP.String(), maxHops, 8+ICMPPayloadSize)
+		hostname, target.IP.String(), maxHops, 20+8+ICMPPayloadSize)
 
 	for {
 		for probes != nil && len(inflight) < maxInflight {
