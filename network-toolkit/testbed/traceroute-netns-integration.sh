@@ -109,9 +109,14 @@ run_silent_timeout() {
   run_traceroute "silent timeout" -m 4 -q 2 -w 0.2 10.0.2.2
   require_regex '^ 1  10\.0\.1\.1 \(10\.0\.1\.1\).* ms.* ms$'
   require_regex '^ 2  10\.0\.12\.2 \(10\.0\.12\.2\).* ms.* ms$'
-  require_regex '^ 3  \* \*$'
-  require_regex '^ 4  \* \*$'
-  reject_regex '^ [0-9]+  10\.0\.2\.2 \(10\.0\.2\.2\)'
+  if (( TRACE_USE_ICMP == 1 )); then
+    require_regex '^ 3  \* \*$'
+    require_regex '^ 4  \* \*$'
+    reject_regex '^ [0-9]+  10\.0\.2\.2 \(10\.0\.2\.2\)'
+  else
+    require_regex '^ 3  10\.0\.2\.2 \(10\.0\.2\.2\).* ms.* ms$'
+    reject_regex '^ 4 '
+  fi
   reject_output "error"
 }
 
