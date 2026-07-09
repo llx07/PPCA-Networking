@@ -65,6 +65,9 @@ func matchICMPProbe(packet icmpv4.Packet,
 		if !ok || id != identifier {
 			return 0, false, false
 		}
+		if !packet.From.Equal(targetIP) {
+			return 0, false, false
+		}
 		return seq, packet.From.Equal(targetIP), true
 	}
 
@@ -177,15 +180,6 @@ func runICMPTraceroute(hostname string, target *net.IPAddr,
 			inflight[p.seq] = p
 		}
 
-		now := time.Now()
-		for seq, p := range inflight {
-			if now.Sub(p.sentAt) < timeout {
-				continue
-			}
-			results[p.hop-firstTTL] = append(results[p.hop-firstTTL], probeResult{timeout: true})
-			delete(inflight, seq)
-		}
-
 		if printer.print(results, finalHop, maxHops) {
 			return nil
 		}
@@ -217,6 +211,15 @@ func runICMPTraceroute(hostname string, target *net.IPAddr,
 			rtt:  time.Since(p.sentAt),
 		})
 		delete(inflight, seq)
+
+		now := time.Now()
+		for seq, p := range inflight {
+			if now.Sub(p.sentAt) < timeout {
+				continue
+			}
+			results[p.hop-firstTTL] = append(results[p.hop-firstTTL], probeResult{timeout: true})
+			delete(inflight, seq)
+		}
 
 		if reached && (finalHop == 0 || p.hop < finalHop) {
 			finalHop = p.hop
