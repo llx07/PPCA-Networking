@@ -16,6 +16,14 @@ import (
 	"network-toolkit/internal/dns"
 )
 
+var verboseMode bool
+
+func verboseLog(msg string, args ...any) {
+	if verboseMode {
+		slog.Info(msg, args...)
+	}
+}
+
 func loadRootServers(rootFile string) ([]net.IP, error) {
 	file, err := os.Open(rootFile)
 	if err != nil {
@@ -81,12 +89,26 @@ func serveUDP(ctx context.Context, addr *net.UDPAddr, verbose bool) error {
 
 		packet := append([]byte(nil), buf[:n]...)
 		go func() {
-			resp, err := handleQueryPacket(packet)
+			resp, summary, err := handleQueryPacket(packet)
 			if err != nil {
 				if verbose {
 					slog.Warn("dns query failed", "client", client, "err", err)
 				}
 				return
+			}
+			if verbose {
+				slog.Info("dns query handled",
+					"client", client,
+					"name", summary.Name,
+					"type", summary.QType,
+					"class", summary.QClass,
+					"rcode", summary.RCode,
+					"answers", summary.Answers,
+					"authorities", summary.Authorities,
+					"additionals", summary.Additionals,
+					"truncated", summary.Truncated,
+					"error", summary.Error,
+					"bytes", len(resp))
 			}
 			if _, err := conn.WriteToUDP(resp, client); err != nil && verbose {
 				slog.Warn("dns response write failed", "client", client, "err", err)
@@ -95,10 +117,22 @@ func serveUDP(ctx context.Context, addr *net.UDPAddr, verbose bool) error {
 	}
 }
 
-func handleQueryPacket(packet []byte) ([]byte, error) {
+type querySummary struct {
+	Name        string
+	QType       dns.Type
+	QClass      dns.Class
+	RCode       dns.RCode
+	Answers     int
+	Authorities int
+	Additionals int
+	Truncated   bool
+	Error       string
+}
+
+func handleQueryPacket(packet []byte) ([]byte, querySummary, error) {
 	req, err := dns.Unmarshal(packet)
 	if err != nil {
-		return nil, err
+		return nil, querySummary{}, err
 	}
 
 	resp := dns.Message{
@@ -115,15 +149,21 @@ func handleQueryPacket(packet []byte) ([]byte, error) {
 	}
 
 	question := req.Questions[0]
+	summary := querySummary{
+		Name:   question.Name,
+		QType:  question.Type,
+		QClass: question.Class,
+	}
 	if question.Class != dns.ClassIN {
 		resp.RCode = dns.NOTIMP
-		return marshalUDPResponse(resp)
+		return marshalUDPResponse(resp, summary)
 	}
 
 	result, err := Resolve(question.Name, question.Type)
 	if err != nil {
 		resp.RCode = dns.SERVFAIL
-		return marshalUDPResponse(resp)
+		summary.Error = err.Error()
+		return marshalUDPResponse(resp, summary)
 	}
 
 	switch result.Status {
@@ -146,23 +186,38 @@ func handleQueryPacket(packet []byte) ([]byte, error) {
 		resp.RCode = dns.SERVFAIL
 	}
 
-	return marshalUDPResponse(resp)
+	return marshalUDPResponse(resp, summary)
 }
 
-func marshalUDPResponse(resp dns.Message) ([]byte, error) {
+func marshalUDPResponse(resp dns.Message, summary ...querySummary) ([]byte, querySummary, error) {
+	info := querySummary{}
+	if len(summary) > 0 {
+		info = summary[0]
+	}
+	info.RCode = resp.RCode
+	info.Answers = len(resp.Answers)
+	info.Authorities = len(resp.Authorities)
+	info.Additionals = len(resp.Additionals)
+
 	wire, err := resp.Marshal()
 	if err != nil {
-		return nil, err
+		return nil, info, err
 	}
 	if len(wire) <= 512 {
-		return wire, nil
+		info.Truncated = resp.TC
+		return wire, info, nil
 	}
 
 	resp.TC = true
 	resp.Answers = nil
 	resp.Authorities = nil
 	resp.Additionals = nil
-	return resp.Marshal()
+	info.Truncated = true
+	info.Answers = 0
+	info.Authorities = 0
+	info.Additionals = 0
+	wire, err = resp.Marshal()
+	return wire, info, err
 }
 
 func main() {
@@ -176,6 +231,7 @@ func main() {
 	flag.StringVar(&rootFile, "root", "root.hints", "Root hints file")
 	flag.BoolVar(&verbose, "verbose", false, "verbose mode")
 	flag.Parse()
+	verboseMode = verbose
 
 	servers, err := loadRootServers(rootFile)
 	if err != nil {

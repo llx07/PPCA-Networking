@@ -140,6 +140,38 @@ func TestServersForDelegationRejectsNSProxyLoop(t *testing.T) {
 	}
 }
 
+func TestServersForDelegationUsesGlueBeforeProxyLoopCheck(t *testing.T) {
+	state := testState("a.gtld-servers.net.")
+	state.nsProxies["a.gtld-servers.net."] = true
+
+	servers, err := (&resolver{}).serversForDelegation(context.Background(), delegation{
+		zoneCut: "net.",
+		ns:      []dns.RR{nsRR("net.", "a.gtld-servers.net.")},
+	}, []dns.RR{aRR("a.gtld-servers.net.", "192.5.6.30")}, &state)
+	if err != nil {
+		t.Fatalf("serversForDelegation() error = %v", err)
+	}
+	if len(servers) != 1 || !servers[0].Equal(net.ParseIP("192.5.6.30")) {
+		t.Fatalf("servers = %v, want 192.5.6.30", servers)
+	}
+}
+
+func TestServersForDelegationTrustsCurrentZoneGlue(t *testing.T) {
+	state := testState("example.com.")
+	state.currentZoneCut = rootZoneCut
+
+	servers, err := (&resolver{}).serversForDelegation(context.Background(), delegation{
+		zoneCut: "com.",
+		ns:      []dns.RR{nsRR("com.", "a.gtld-servers.net.")},
+	}, []dns.RR{aRR("a.gtld-servers.net.", "192.5.6.30")}, &state)
+	if err != nil {
+		t.Fatalf("serversForDelegation() error = %v", err)
+	}
+	if len(servers) != 1 || !servers[0].Equal(net.ParseIP("192.5.6.30")) {
+		t.Fatalf("servers = %v, want 192.5.6.30", servers)
+	}
+}
+
 func TestLoadRootServers(t *testing.T) {
 	rootFile := filepath.Join(t.TempDir(), "root.hints")
 	if err := os.WriteFile(rootFile, []byte(`
@@ -171,7 +203,7 @@ func TestHandleQueryPacketRejectsBadQuestionCount(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	respWire, err := handleQueryPacket(wire)
+	respWire, summary, err := handleQueryPacket(wire)
 	if err != nil {
 		t.Fatalf("handleQueryPacket() error = %v", err)
 	}
@@ -181,6 +213,9 @@ func TestHandleQueryPacketRejectsBadQuestionCount(t *testing.T) {
 	}
 	if resp.ID != req.ID || !resp.QR || resp.RCode != dns.FORMERR {
 		t.Fatalf("response = %+v, want FORMERR response with same ID", resp)
+	}
+	if summary.RCode != dns.FORMERR {
+		t.Fatalf("summary RCode = %v, want FORMERR", summary.RCode)
 	}
 }
 
@@ -197,7 +232,7 @@ func TestHandleQueryPacketReturnsServfailOnResolveError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	respWire, err := handleQueryPacket(wire)
+	respWire, summary, err := handleQueryPacket(wire)
 	if err != nil {
 		t.Fatalf("handleQueryPacket() error = %v", err)
 	}
@@ -207,6 +242,9 @@ func TestHandleQueryPacketReturnsServfailOnResolveError(t *testing.T) {
 	}
 	if resp.RCode != dns.SERVFAIL {
 		t.Fatalf("RCode = %v, want SERVFAIL", resp.RCode)
+	}
+	if summary.Name != "example.com." || summary.QType != dns.A || summary.RCode != dns.SERVFAIL {
+		t.Fatalf("summary = %+v, want example.com. A SERVFAIL", summary)
 	}
 	if len(resp.Questions) != 1 || !sameName(resp.Questions[0].Name, "example.com.") {
 		t.Fatalf("questions = %+v, want original question", resp.Questions)

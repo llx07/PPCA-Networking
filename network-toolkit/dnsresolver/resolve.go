@@ -96,6 +96,7 @@ func (r *resolver) resolve(ctx context.Context, name string, qtype dns.Type, dep
 		nsProxies:      nsProxies,
 		depth:          depth,
 	}
+	verboseLog("resolve start", "name", name, "type", qtype, "depth", depth, "servers", len(state.servers))
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -111,15 +112,31 @@ func (r *resolver) resolve(ctx context.Context, name string, qtype dns.Type, dep
 		query := dns.NewQuery(uint16(rand.Intn(0xffff)), state.currentName, state.qtype)
 		resp, err := dns.QueryServersContext(ctx, state.servers, query,
 			func(server net.IP, resp dns.Message) dns.QueryDecision {
-				return classifyResponse(resp, &state)
+				decision := classifyResponse(resp, &state)
+				verboseLog("upstream response classified",
+					"server", server,
+					"name", state.currentName,
+					"type", state.qtype,
+					"rcode", resp.RCode,
+					"aa", resp.AA,
+					"answers", len(resp.Answers),
+					"authorities", len(resp.Authorities),
+					"additionals", len(resp.Additionals),
+					"decision", decision)
+				return decision
 			}, dns.QueryOptions{
 				Timeout: queryTimeout,
 				Stagger: queryStagger,
-				OnAttempt: func(net.IP) dns.QueryDecision {
+				OnAttempt: func(server net.IP) dns.QueryDecision {
 					if r.queryCount >= maxQueries {
 						return dns.Abort
 					}
 					r.queryCount++
+					verboseLog("upstream query attempt",
+						"server", server,
+						"name", state.currentName,
+						"type", state.qtype,
+						"attempt", r.queryCount)
 					return dns.Ok
 				},
 			})
@@ -127,6 +144,7 @@ func (r *resolver) resolve(ctx context.Context, name string, qtype dns.Type, dep
 			return ResolveResult{}, fmt.Errorf("too many DNS queries resolving %s", state.originalName)
 		}
 		if err != nil {
+			verboseLog("upstream query group failed", "name", state.currentName, "type", state.qtype, "err", err)
 			return ResolveResult{}, err
 		}
 
@@ -190,6 +208,11 @@ func (r *resolver) consumeResponse(ctx context.Context, resp dns.Message,
 			return ResolveResult{}, false, err
 		}
 		soa := coveringSOA(resp.Authorities, state.currentName)
+		verboseLog("resolve done nxdomain",
+			"name", state.currentName,
+			"type", state.qtype,
+			"cnames", len(state.cnames),
+			"soa", soa != nil)
 		// we are done here with an NXDOMAIN
 		return ResolveResult{
 			Status: ResolveNXDOMAIN,
@@ -202,6 +225,11 @@ func (r *resolver) consumeResponse(ctx context.Context, resp dns.Message,
 
 	// if there are answers
 	if answers := matchingRRs(resp.Answers, state.currentName, state.qtype); len(answers) > 0 {
+		verboseLog("resolve done answer",
+			"name", state.currentName,
+			"type", state.qtype,
+			"answers", len(answers),
+			"cnames", len(state.cnames))
 		return ResolveResult{
 			Status:  ResolveOK,
 			Name:    state.currentName,
@@ -217,7 +245,13 @@ func (r *resolver) consumeResponse(ctx context.Context, resp dns.Message,
 			return ResolveResult{}, false, err
 		}
 		if changed {
+			verboseLog("resolve followed cname", "current_name", state.currentName, "cnames", len(state.cnames))
 			if answers := matchingRRs(resp.Answers, state.currentName, state.qtype); len(answers) > 0 {
+				verboseLog("resolve done answer after cname",
+					"name", state.currentName,
+					"type", state.qtype,
+					"answers", len(answers),
+					"cnames", len(state.cnames))
 				return ResolveResult{
 					Status:  ResolveOK,
 					Name:    state.currentName,
@@ -235,8 +269,14 @@ func (r *resolver) consumeResponse(ctx context.Context, resp dns.Message,
 	}
 
 	if delegations := legalDelegations(resp.Authorities, state.currentZoneCut, state.currentName); len(delegations) == 1 {
+		verboseLog("resolve delegation",
+			"name", state.currentName,
+			"from_zone", state.currentZoneCut,
+			"to_zone", delegations[0].zoneCut,
+			"ns", len(delegations[0].ns))
 		nextServers, err := r.serversForDelegation(ctx, delegations[0], resp.Additionals, state)
 		if err != nil {
+			verboseLog("resolve delegation failed", "zone", delegations[0].zoneCut, "err", err)
 			return ResolveResult{}, false, err
 		}
 		if len(nextServers) == 0 {
@@ -251,6 +291,11 @@ func (r *resolver) consumeResponse(ctx context.Context, resp dns.Message,
 	if resp.AA || coveringSOA(resp.Authorities, state.currentName) != nil {
 		// we have an NODATA response
 		soa := coveringSOA(resp.Authorities, state.currentName)
+		verboseLog("resolve done nodata",
+			"name", state.currentName,
+			"type", state.qtype,
+			"cnames", len(state.cnames),
+			"soa", soa != nil)
 		return ResolveResult{
 			Status: ResolveNODATA,
 			Name:   state.currentName,
@@ -274,16 +319,20 @@ func (r *resolver) serversForDelegation(ctx context.Context, d delegation, addit
 			continue
 		}
 		nsName = fqdn(nsName)
+		nsNames = append(nsNames, nsName)
+		if isAncestorOrEqual(d.zoneCut, nsName) || isAncestorOrEqual(state.currentZoneCut, nsName) {
+			if glue := getGlueIPs(additionals, nsName); len(glue) > 0 {
+				servers = append(servers, glue...)
+				continue
+			}
+		}
 		if state.nsProxies[nsName] {
 			return nil, fmt.Errorf("NS proxy loop at %s", nsName)
-		}
-		nsNames = append(nsNames, nsName)
-		if isAncestorOrEqual(d.zoneCut, nsName) {
-			servers = append(servers, getGlueIPs(additionals, nsName)...)
 		}
 	}
 	servers = uniqueIPs(servers)
 	if len(servers) > 0 {
+		verboseLog("delegation glue accepted", "zone", d.zoneCut, "servers", len(servers))
 		if len(servers) > resolveMaxNSAddrs {
 			servers = servers[:resolveMaxNSAddrs]
 		}
@@ -296,6 +345,7 @@ func (r *resolver) serversForDelegation(ctx context.Context, d delegation, addit
 	}
 
 	for _, nsName := range nsNames {
+		verboseLog("delegation resolving ns address", "zone", d.zoneCut, "ns", nsName)
 		result, err := r.resolve(ctx, nsName, dns.A, state.depth+1, cloneBoolMap(nextProxySet))
 		if err == nil && result.Status == ResolveOK {
 			servers = append(servers, rrIPs(result.Answers)...)
@@ -312,6 +362,7 @@ func (r *resolver) serversForDelegation(ctx context.Context, d delegation, addit
 	if len(servers) > resolveMaxNSAddrs {
 		servers = servers[:resolveMaxNSAddrs]
 	}
+	verboseLog("delegation resolved ns addresses", "zone", d.zoneCut, "servers", len(servers))
 	return servers, nil
 }
 
