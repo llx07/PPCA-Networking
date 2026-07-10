@@ -458,24 +458,44 @@ func (r *resolver) serversForDelegation(ctx context.Context, d delegation, addit
 		return servers, nil
 	}
 
-	nextProxySet := cloneBoolMap(state.nsProxies)
-	for _, nsName := range nsNames {
-		nextProxySet[nsName] = true
-	}
-
 	for _, nsName := range nsNames {
 		verboseLog("delegation resolving ns address", "zone", d.zoneCut, "ns", nsName)
-		result, err := r.resolve(ctx, nsName, dns.A, state.depth+1, cloneBoolMap(nextProxySet))
+		proxySet := cloneBoolMap(state.nsProxies)
+		proxySet[nsName] = true
+
+		nsCtx, cancel := context.WithTimeout(ctx, queryTimeout)
+		result, err := r.resolve(nsCtx, nsName, dns.A, state.depth+1, cloneBoolMap(proxySet))
+		cancel()
+		if err != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err == nil && result.Status == ResolveOK {
 			servers = append(servers, rrIPs(result.Answers)...)
+		} else if err != nil {
+			verboseLog("delegation ns address lookup failed",
+				"zone", d.zoneCut,
+				"ns", nsName,
+				"type", dns.A,
+				"err", err)
 		}
 		servers = uniqueIPs(servers)
 		if len(servers) > 0 {
 			break
 		}
-		result, err = r.resolve(ctx, nsName, dns.AAAA, state.depth+1, cloneBoolMap(nextProxySet))
+		nsCtx, cancel = context.WithTimeout(ctx, queryTimeout)
+		result, err = r.resolve(nsCtx, nsName, dns.AAAA, state.depth+1, cloneBoolMap(proxySet))
+		cancel()
+		if err != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err == nil && result.Status == ResolveOK {
 			servers = append(servers, rrIPs(result.Answers)...)
+		} else if err != nil {
+			verboseLog("delegation ns address lookup failed",
+				"zone", d.zoneCut,
+				"ns", nsName,
+				"type", dns.AAAA,
+				"err", err)
 		}
 		servers = uniqueIPs(servers)
 		if len(servers) > 0 {
