@@ -79,6 +79,63 @@ func TestCacheNXDOMAINUsesRFC2308TTL(t *testing.T) {
 	}
 }
 
+func TestCacheNODATAUsesRFC2308TTL(t *testing.T) {
+	c := newDNSCache()
+	soa := dns.RR{
+		Name:  "example.com.",
+		Type:  dns.SOA,
+		Class: dns.ClassIN,
+		TTL:   60,
+		RData: dns.SOAData{Minimum: 1},
+	}
+	c.putNODATA("example.com.", dns.MX, dns.ClassIN, nil, &soa)
+
+	entry, ok := c.getNODATA("EXAMPLE.com", dns.MX, dns.ClassIN)
+	if !ok {
+		t.Fatal("getNODATA() missed fresh negative cache entry")
+	}
+	if entry.soa == nil || entry.soa.TTL != 1 {
+		t.Fatalf("SOA = %+v, want TTL 1 from min(SOA TTL, SOA minimum)", entry.soa)
+	}
+	if _, ok := c.getNODATA("example.com.", dns.A, dns.ClassIN); ok {
+		t.Fatal("getNODATA() hit different type")
+	}
+
+	time.Sleep(1100 * time.Millisecond)
+	if _, ok := c.getNODATA("example.com.", dns.MX, dns.ClassIN); ok {
+		t.Fatal("getNODATA() hit expired entry")
+	}
+}
+
+func TestResolveFromCacheReturnsNODATA(t *testing.T) {
+	oldCache := cache
+	cache = newDNSCache()
+	t.Cleanup(func() {
+		cache = oldCache
+	})
+
+	soa := dns.RR{
+		Name:  "example.com.",
+		Type:  dns.SOA,
+		Class: dns.ClassIN,
+		TTL:   60,
+		RData: dns.SOAData{Minimum: 60},
+	}
+	cache.putNODATA("example.com.", dns.MX, dns.ClassIN, []dns.RR{
+		cnameRR("alias.example.com.", "example.com."),
+	}, &soa)
+	state := testState("example.com.")
+	state.qtype = dns.MX
+
+	result, ok, err := resolveFromCache(&state)
+	if err != nil {
+		t.Fatalf("resolveFromCache() error = %v", err)
+	}
+	if !ok || result.Status != ResolveNODATA || result.SOA == nil || len(result.CNAMEs) != 1 {
+		t.Fatalf("result = %+v, ok = %v, want cached NODATA with SOA and CNAME", result, ok)
+	}
+}
+
 func TestResolveFromCacheFollowsCachedCNAME(t *testing.T) {
 	oldCache := cache
 	oldRootServers := rootServers

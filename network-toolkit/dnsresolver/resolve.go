@@ -219,6 +219,22 @@ func resolveFromCache(state *resolveState) (ResolveResult, bool, error) {
 		}, true, nil
 	}
 
+	if entry, ok := cache.getNODATA(state.currentName, state.qtype, resolveClass); ok {
+		cnames := append(slices.Clone(state.cnames), entry.cnames...)
+		verboseLog("cache hit nodata",
+			"name", state.currentName,
+			"type", state.qtype,
+			"cnames", len(cnames),
+			"soa", entry.soa != nil)
+		return ResolveResult{
+			Status: ResolveNODATA,
+			Name:   state.currentName,
+			QType:  state.qtype,
+			CNAMEs: cnames,
+			SOA:    entry.soa,
+		}, true, nil
+	}
+
 	if answers, ok := cache.getRRs(state.currentName, state.qtype, resolveClass); ok {
 		verboseLog("cache hit answer",
 			"name", state.currentName,
@@ -386,6 +402,8 @@ func (r *resolver) consumeResponse(ctx context.Context, resp dns.Message,
 	if resp.AA || coveringSOA(resp.Authorities, state.currentName) != nil {
 		// we have an NODATA response
 		soa := coveringSOA(resp.Authorities, state.currentName)
+		cache.putRRs(state.cnames)
+		cache.putNODATA(state.currentName, state.qtype, resolveClass, state.cnames, soa)
 		verboseLog("resolve done nodata",
 			"name", state.currentName,
 			"type", state.qtype,

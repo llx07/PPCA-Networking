@@ -31,10 +31,17 @@ type cachedNXDOMAIN struct {
 	expires time.Time
 }
 
+type cachedNODATA struct {
+	cnames  []dns.RR
+	soa     *dns.RR
+	expires time.Time
+}
+
 type dnsCache struct {
 	mu        sync.RWMutex
 	rrs       map[cacheKey][]cachedRR
 	nxdomains map[negativeCacheKey]cachedNXDOMAIN
+	nodatas   map[cacheKey]cachedNODATA
 }
 
 var cache = newDNSCache()
@@ -43,6 +50,7 @@ func newDNSCache() *dnsCache {
 	return &dnsCache{
 		rrs:       make(map[cacheKey][]cachedRR),
 		nxdomains: make(map[negativeCacheKey]cachedNXDOMAIN),
+		nodatas:   make(map[cacheKey]cachedNODATA),
 	}
 }
 
@@ -153,6 +161,59 @@ func (c *dnsCache) putNXDOMAIN(name string, class dns.Class, cnames []dns.RR, so
 
 	c.mu.Lock()
 	c.nxdomains[negativeKey(name, class)] = cachedNXDOMAIN{
+		cnames:  cloneRRs(cnames),
+		soa:     cloneRRPtr(*soa),
+		expires: time.Now().Add(time.Duration(ttl) * time.Second),
+	}
+	c.mu.Unlock()
+}
+
+func (c *dnsCache) getNODATA(name string, typ dns.Type, class dns.Class) (cachedNODATA, bool) {
+	key := cacheKey{normalizeName(name), typ, class}
+	now := time.Now()
+
+	c.mu.RLock()
+	entry, ok := c.nodatas[key]
+	c.mu.RUnlock()
+	if !ok {
+		return cachedNODATA{}, false
+	}
+	if !entry.expires.After(now) {
+		c.mu.Lock()
+		delete(c.nodatas, key)
+		c.mu.Unlock()
+		return cachedNODATA{}, false
+	}
+
+	ttl := ttlUntil(entry.expires)
+	if ttl == 0 {
+		return cachedNODATA{}, false
+	}
+	entry.cnames = cloneRRs(entry.cnames)
+	for i := range entry.cnames {
+		if entry.cnames[i].TTL > ttl {
+			entry.cnames[i].TTL = ttl
+		}
+	}
+	if entry.soa != nil {
+		soa := cloneRR(*entry.soa)
+		soa.TTL = ttl
+		entry.soa = &soa
+	}
+	return entry, true
+}
+
+func (c *dnsCache) putNODATA(name string, typ dns.Type, class dns.Class, cnames []dns.RR, soa *dns.RR) {
+	if soa == nil {
+		return
+	}
+	ttl := negativeTTL(*soa)
+	if ttl == 0 {
+		return
+	}
+
+	c.mu.Lock()
+	c.nodatas[cacheKey{normalizeName(name), typ, class}] = cachedNODATA{
 		cnames:  cloneRRs(cnames),
 		soa:     cloneRRPtr(*soa),
 		expires: time.Now().Add(time.Duration(ttl) * time.Second),
