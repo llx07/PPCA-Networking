@@ -22,6 +22,8 @@ const (
 	FORMERR  RCode = 1
 	SERVFAIL RCode = 2
 	NXDOMAIN RCode = 3
+	NOTIMP   RCode = 4
+	REFUSED  RCode = 5
 
 	A     Type = 1
 	NS    Type = 2
