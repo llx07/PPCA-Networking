@@ -102,6 +102,12 @@ func (r *resolver) resolve(ctx context.Context, name string, qtype dns.Type, dep
 		if err := ctx.Err(); err != nil {
 			return ResolveResult{}, err
 		}
+		if result, ok, err := resolveFromCache(&state); ok || err != nil {
+			return result, err
+		}
+		if err := r.advanceWithCachedDelegation(ctx, &state); err != nil {
+			return ResolveResult{}, err
+		}
 		if len(state.servers) == 0 {
 			return ResolveResult{}, fmt.Errorf("no servers left for %s", state.currentName)
 		}
@@ -147,6 +153,9 @@ func (r *resolver) resolve(ctx context.Context, name string, qtype dns.Type, dep
 			verboseLog("upstream query group failed", "name", state.currentName, "type", state.qtype, "err", err)
 			return ResolveResult{}, err
 		}
+		cache.putRRs(resp.Answers)
+		cache.putRRs(resp.Authorities)
+		cache.putRRs(resp.Additionals)
 
 		result, done, err := r.consumeResponse(ctx, resp, &state)
 		if err != nil {
@@ -156,6 +165,89 @@ func (r *resolver) resolve(ctx context.Context, name string, qtype dns.Type, dep
 			return result, nil
 		}
 	}
+}
+
+func (r *resolver) advanceWithCachedDelegation(ctx context.Context, state *resolveState) error {
+	d, ok := cachedDelegation(state.currentZoneCut, state.currentName)
+	if !ok {
+		return nil
+	}
+	servers, err := r.serversForDelegation(ctx, d, nil, state)
+	if err != nil {
+		verboseLog("cached delegation failed", "zone", d.zoneCut, "err", err)
+		return nil
+	}
+	if len(servers) == 0 {
+		return nil
+	}
+	state.currentZoneCut = d.zoneCut
+	state.servers = servers
+	verboseLog("cached delegation selected",
+		"name", state.currentName,
+		"zone", d.zoneCut,
+		"servers", len(servers))
+	return nil
+}
+
+func cachedDelegation(currentZoneCut, currentName string) (delegation, bool) {
+	for _, zone := range ancestorNames(currentName) {
+		if !isStrictAncestor(currentZoneCut, zone) || !isAncestorOrEqual(zone, currentName) {
+			continue
+		}
+		ns, ok := cache.getRRs(zone, dns.NS, resolveClass)
+		if ok && len(ns) > 0 {
+			return delegation{zoneCut: fqdn(zone), ns: ns}, true
+		}
+	}
+	return delegation{}, false
+}
+
+func resolveFromCache(state *resolveState) (ResolveResult, bool, error) {
+	if entry, ok := cache.getNXDOMAIN(state.currentName, resolveClass); ok {
+		cnames := append(slices.Clone(state.cnames), entry.cnames...)
+		verboseLog("cache hit nxdomain",
+			"name", state.currentName,
+			"type", state.qtype,
+			"cnames", len(cnames),
+			"soa", entry.soa != nil)
+		return ResolveResult{
+			Status: ResolveNXDOMAIN,
+			Name:   state.currentName,
+			QType:  state.qtype,
+			CNAMEs: cnames,
+			SOA:    entry.soa,
+		}, true, nil
+	}
+
+	if answers, ok := cache.getRRs(state.currentName, state.qtype, resolveClass); ok {
+		verboseLog("cache hit answer",
+			"name", state.currentName,
+			"type", state.qtype,
+			"answers", len(answers),
+			"cnames", len(state.cnames))
+		return ResolveResult{
+			Status:  ResolveOK,
+			Name:    state.currentName,
+			QType:   state.qtype,
+			Answers: append(slices.Clone(state.cnames), answers...),
+			CNAMEs:  slices.Clone(state.cnames),
+		}, true, nil
+	}
+
+	if state.qtype == dns.CNAME {
+		return ResolveResult{}, false, nil
+	}
+	cnames, ok := cache.getRRs(state.currentName, dns.CNAME, resolveClass)
+	if !ok {
+		return ResolveResult{}, false, nil
+	}
+	if _, err := appendCNAMEs(cnames, state); err != nil {
+		return ResolveResult{}, false, err
+	}
+	verboseLog("cache hit cname", "current_name", state.currentName, "cnames", len(state.cnames))
+	state.currentZoneCut = rootZoneCut
+	state.servers = slices.Clone(rootServers)
+	return ResolveResult{}, false, nil
 }
 
 // main logic for checking whether a response is valid
@@ -208,6 +300,8 @@ func (r *resolver) consumeResponse(ctx context.Context, resp dns.Message,
 			return ResolveResult{}, false, err
 		}
 		soa := coveringSOA(resp.Authorities, state.currentName)
+		cache.putRRs(state.cnames)
+		cache.putNXDOMAIN(state.currentName, resolveClass, state.cnames, soa)
 		verboseLog("resolve done nxdomain",
 			"name", state.currentName,
 			"type", state.qtype,
@@ -225,6 +319,7 @@ func (r *resolver) consumeResponse(ctx context.Context, resp dns.Message,
 
 	// if there are answers
 	if answers := matchingRRs(resp.Answers, state.currentName, state.qtype); len(answers) > 0 {
+		cache.putRRs(append(slices.Clone(state.cnames), answers...))
 		verboseLog("resolve done answer",
 			"name", state.currentName,
 			"type", state.qtype,
@@ -247,6 +342,7 @@ func (r *resolver) consumeResponse(ctx context.Context, resp dns.Message,
 		if changed {
 			verboseLog("resolve followed cname", "current_name", state.currentName, "cnames", len(state.cnames))
 			if answers := matchingRRs(resp.Answers, state.currentName, state.qtype); len(answers) > 0 {
+				cache.putRRs(append(slices.Clone(state.cnames), answers...))
 				verboseLog("resolve done answer after cname",
 					"name", state.currentName,
 					"type", state.qtype,
@@ -260,7 +356,6 @@ func (r *resolver) consumeResponse(ctx context.Context, resp dns.Message,
 					CNAMEs:  slices.Clone(state.cnames),
 				}, true, nil
 			}
-			// TODO(llx): use cached data to find better servers
 			state.currentZoneCut = rootZoneCut
 			state.servers = slices.Clone(rootServers)
 			// continues to resolve
@@ -320,6 +415,12 @@ func (r *resolver) serversForDelegation(ctx context.Context, d delegation, addit
 		}
 		nsName = fqdn(nsName)
 		nsNames = append(nsNames, nsName)
+		// cached IP
+		if cached := cachedNSIPs(nsName); len(cached) > 0 {
+			servers = append(servers, cached...)
+			continue
+		}
+		// glue IP
 		if isAncestorOrEqual(state.currentZoneCut, nsName) {
 			if glue := getGlueIPs(additionals, nsName); len(glue) > 0 {
 				servers = append(servers, glue...)
@@ -368,6 +469,18 @@ func (r *resolver) serversForDelegation(ctx context.Context, d delegation, addit
 	}
 	verboseLog("delegation resolved ns addresses", "zone", d.zoneCut, "servers", len(servers))
 	return servers, nil
+}
+
+// Returns cached IPs for NS
+func cachedNSIPs(nsName string) []net.IP {
+	var out []net.IP
+	if rrs, ok := cache.getRRs(nsName, dns.A, resolveClass); ok {
+		out = append(out, rrIPs(rrs)...)
+	}
+	if rrs, ok := cache.getRRs(nsName, dns.AAAA, resolveClass); ok {
+		out = append(out, rrIPs(rrs)...)
+	}
+	return uniqueIPs(out)
 }
 
 // Returns whether there are conflicting CNAMEs in rrs
@@ -592,6 +705,21 @@ func isAncestorOrEqual(parent, child string) bool {
 		return true
 	}
 	return child == parent || strings.HasSuffix(child, "."+parent)
+}
+
+// return a slice of ancestors
+func ancestorNames(name string) []string {
+	name = normalizeName(name)
+	if name == "" {
+		return []string{rootZoneCut}
+	}
+	labels := strings.Split(name, ".")
+	out := make([]string, 0, len(labels)+1)
+	for i := range labels {
+		out = append(out, strings.Join(labels[i:], ".")+".")
+	}
+	out = append(out, rootZoneCut)
+	return out
 }
 
 // Returns whether to domain name are equivalent
