@@ -350,12 +350,16 @@ func (r *resolver) serversForDelegation(ctx context.Context, d delegation, addit
 		if err == nil && result.Status == ResolveOK {
 			servers = append(servers, rrIPs(result.Answers)...)
 		}
+		servers = uniqueIPs(servers)
+		if len(servers) > 0 {
+			break
+		}
 		result, err = r.resolve(ctx, nsName, dns.AAAA, state.depth+1, cloneBoolMap(nextProxySet))
 		if err == nil && result.Status == ResolveOK {
 			servers = append(servers, rrIPs(result.Answers)...)
 		}
 		servers = uniqueIPs(servers)
-		if len(servers) >= resolveMaxNSAddrs {
+		if len(servers) > 0 {
 			break
 		}
 	}
