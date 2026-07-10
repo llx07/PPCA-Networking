@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -135,6 +137,79 @@ func TestServersForDelegationRejectsNSProxyLoop(t *testing.T) {
 	}, nil, &state)
 	if err == nil || !strings.Contains(err.Error(), "NS proxy loop") {
 		t.Fatalf("serversForDelegation() error = %v, want proxy loop error", err)
+	}
+}
+
+func TestLoadRootServers(t *testing.T) {
+	rootFile := filepath.Join(t.TempDir(), "root.hints")
+	if err := os.WriteFile(rootFile, []byte(`
+; comment
+. 3600000 NS A.ROOT-SERVERS.NET.
+A.ROOT-SERVERS.NET. 3600000 A 198.41.0.4
+A.ROOT-SERVERS.NET. 3600000 AAAA 2001:503:ba3e::2:30
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	servers, err := loadRootServers(rootFile)
+	if err != nil {
+		t.Fatalf("loadRootServers() error = %v", err)
+	}
+	if len(servers) != 2 {
+		t.Fatalf("server count = %d, want 2", len(servers))
+	}
+}
+
+func TestHandleQueryPacketRejectsBadQuestionCount(t *testing.T) {
+	req := dns.Message{
+		ID:     0x1234,
+		Opcode: dns.OpcodeQuery,
+		RD:     true,
+	}
+	wire, err := req.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	respWire, err := handleQueryPacket(wire)
+	if err != nil {
+		t.Fatalf("handleQueryPacket() error = %v", err)
+	}
+	resp, err := dns.Unmarshal(respWire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.ID != req.ID || !resp.QR || resp.RCode != dns.FORMERR {
+		t.Fatalf("response = %+v, want FORMERR response with same ID", resp)
+	}
+}
+
+func TestHandleQueryPacketReturnsServfailOnResolveError(t *testing.T) {
+	oldRootServers := rootServers
+	rootServers = nil
+	t.Cleanup(func() {
+		rootServers = oldRootServers
+	})
+
+	req := dns.NewQuery(0x1234, "example.com.", dns.A)
+	wire, err := req.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	respWire, err := handleQueryPacket(wire)
+	if err != nil {
+		t.Fatalf("handleQueryPacket() error = %v", err)
+	}
+	resp, err := dns.Unmarshal(respWire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.RCode != dns.SERVFAIL {
+		t.Fatalf("RCode = %v, want SERVFAIL", resp.RCode)
+	}
+	if len(resp.Questions) != 1 || !sameName(resp.Questions[0].Name, "example.com.") {
+		t.Fatalf("questions = %+v, want original question", resp.Questions)
 	}
 }
 
