@@ -203,7 +203,7 @@ func TestHandleQueryPacketRejectsBadQuestionCount(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	respWire, summary, err := handleQueryPacket(wire)
+	respWire, err := handleQueryPacket(wire)
 	if err != nil {
 		t.Fatalf("handleQueryPacket() error = %v", err)
 	}
@@ -213,9 +213,6 @@ func TestHandleQueryPacketRejectsBadQuestionCount(t *testing.T) {
 	}
 	if resp.ID != req.ID || !resp.QR || resp.RCode != dns.FORMERR {
 		t.Fatalf("response = %+v, want FORMERR response with same ID", resp)
-	}
-	if summary.RCode != dns.FORMERR {
-		t.Fatalf("summary RCode = %v, want FORMERR", summary.RCode)
 	}
 }
 
@@ -232,7 +229,7 @@ func TestHandleQueryPacketReturnsServfailOnResolveError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	respWire, summary, err := handleQueryPacket(wire)
+	respWire, err := handleQueryPacket(wire)
 	if err != nil {
 		t.Fatalf("handleQueryPacket() error = %v", err)
 	}
@@ -242,9 +239,6 @@ func TestHandleQueryPacketReturnsServfailOnResolveError(t *testing.T) {
 	}
 	if resp.RCode != dns.SERVFAIL {
 		t.Fatalf("RCode = %v, want SERVFAIL", resp.RCode)
-	}
-	if summary.Name != "example.com." || summary.QType != dns.A || summary.RCode != dns.SERVFAIL {
-		t.Fatalf("summary = %+v, want example.com. A SERVFAIL", summary)
 	}
 	if len(resp.Questions) != 1 || !sameName(resp.Questions[0].Name, "example.com.") {
 		t.Fatalf("questions = %+v, want original question", resp.Questions)

@@ -89,26 +89,12 @@ func serveUDP(ctx context.Context, addr *net.UDPAddr, verbose bool) error {
 
 		packet := append([]byte(nil), buf[:n]...)
 		go func() {
-			resp, summary, err := handleQueryPacket(packet)
+			resp, err := handleQueryPacket(packet)
 			if err != nil {
 				if verbose {
 					slog.Warn("dns query failed", "client", client, "err", err)
 				}
 				return
-			}
-			if verbose {
-				slog.Info("dns query handled",
-					"client", client,
-					"name", summary.Name,
-					"type", summary.QType,
-					"class", summary.QClass,
-					"rcode", summary.RCode,
-					"answers", summary.Answers,
-					"authorities", summary.Authorities,
-					"additionals", summary.Additionals,
-					"truncated", summary.Truncated,
-					"error", summary.Error,
-					"bytes", len(resp))
 			}
 			if _, err := conn.WriteToUDP(resp, client); err != nil && verbose {
 				slog.Warn("dns response write failed", "client", client, "err", err)
@@ -117,22 +103,10 @@ func serveUDP(ctx context.Context, addr *net.UDPAddr, verbose bool) error {
 	}
 }
 
-type querySummary struct {
-	Name        string
-	QType       dns.Type
-	QClass      dns.Class
-	RCode       dns.RCode
-	Answers     int
-	Authorities int
-	Additionals int
-	Truncated   bool
-	Error       string
-}
-
-func handleQueryPacket(packet []byte) ([]byte, querySummary, error) {
+func handleQueryPacket(packet []byte) ([]byte, error) {
 	req, err := dns.Unmarshal(packet)
 	if err != nil {
-		return nil, querySummary{}, err
+		return nil, err
 	}
 
 	resp := dns.Message{
@@ -149,21 +123,17 @@ func handleQueryPacket(packet []byte) ([]byte, querySummary, error) {
 	}
 
 	question := req.Questions[0]
-	summary := querySummary{
-		Name:   question.Name,
-		QType:  question.Type,
-		QClass: question.Class,
-	}
+	verboseLog("dns query received", "name", question.Name, "type", question.Type, "class", question.Class)
 	if question.Class != dns.ClassIN {
 		resp.RCode = dns.NOTIMP
-		return marshalUDPResponse(resp, summary)
+		return marshalUDPResponse(resp)
 	}
 
 	result, err := Resolve(question.Name, question.Type)
 	if err != nil {
 		resp.RCode = dns.SERVFAIL
-		summary.Error = err.Error()
-		return marshalUDPResponse(resp, summary)
+		verboseLog("resolve failed", "name", question.Name, "type", question.Type, "err", err)
+		return marshalUDPResponse(resp)
 	}
 
 	switch result.Status {
@@ -186,38 +156,24 @@ func handleQueryPacket(packet []byte) ([]byte, querySummary, error) {
 		resp.RCode = dns.SERVFAIL
 	}
 
-	return marshalUDPResponse(resp, summary)
+	return marshalUDPResponse(resp)
 }
 
-func marshalUDPResponse(resp dns.Message, summary ...querySummary) ([]byte, querySummary, error) {
-	info := querySummary{}
-	if len(summary) > 0 {
-		info = summary[0]
-	}
-	info.RCode = resp.RCode
-	info.Answers = len(resp.Answers)
-	info.Authorities = len(resp.Authorities)
-	info.Additionals = len(resp.Additionals)
-
+func marshalUDPResponse(resp dns.Message) ([]byte, error) {
 	wire, err := resp.Marshal()
 	if err != nil {
-		return nil, info, err
+		return nil, err
 	}
 	if len(wire) <= 512 {
-		info.Truncated = resp.TC
-		return wire, info, nil
+		return wire, nil
 	}
 
 	resp.TC = true
 	resp.Answers = nil
 	resp.Authorities = nil
 	resp.Additionals = nil
-	info.Truncated = true
-	info.Answers = 0
-	info.Authorities = 0
-	info.Additionals = 0
 	wire, err = resp.Marshal()
-	return wire, info, err
+	return wire, err
 }
 
 func main() {
