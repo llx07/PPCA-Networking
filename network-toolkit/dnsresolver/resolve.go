@@ -320,7 +320,7 @@ func (r *resolver) serversForDelegation(ctx context.Context, d delegation, addit
 		}
 		nsName = fqdn(nsName)
 		nsNames = append(nsNames, nsName)
-		if isAncestorOrEqual(d.zoneCut, nsName) || isAncestorOrEqual(state.currentZoneCut, nsName) {
+		if isAncestorOrEqual(state.currentZoneCut, nsName) {
 			if glue := getGlueIPs(additionals, nsName); len(glue) > 0 {
 				servers = append(servers, glue...)
 				continue
