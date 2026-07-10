@@ -185,6 +185,29 @@ func TestQueryServersCallbackDecisions(t *testing.T) {
 	}
 }
 
+func TestQueryServersOnAttemptAbort(t *testing.T) {
+	var attempts atomic.Int32
+
+	_, err := QueryServersContext(testContext(t), []net.IP{
+		net.ParseIP("127.0.0.1"),
+		net.ParseIP("127.0.0.2"),
+	}, NewQuery(0x1234, "example.com", A), nil, QueryOptions{
+		Timeout: time.Second,
+		Stagger: time.Millisecond,
+		OnAttempt: func(net.IP) QueryDecision {
+			attempts.Add(1)
+			return Abort
+		},
+	})
+
+	if !errors.Is(err, ErrQueryAborted) {
+		t.Fatalf("QueryServersContext() error = %v, want %v", err, ErrQueryAborted)
+	}
+	if attempts.Load() != 1 {
+		t.Fatalf("attempt count = %d, want 1", attempts.Load())
+	}
+}
+
 func responseFor(req Message) Message {
 	return Message{
 		ID:        req.ID,

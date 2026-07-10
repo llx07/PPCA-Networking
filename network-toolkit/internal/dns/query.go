@@ -36,10 +36,13 @@ var (
 
 type QueryCallback func(server net.IP, resp Message) QueryDecision
 
+type QueryAttemptCallback func(server net.IP) QueryDecision
+
 type QueryOptions struct {
-	Port    int
-	Timeout time.Duration
-	Stagger time.Duration
+	Port      int
+	Timeout   time.Duration
+	Stagger   time.Duration
+	OnAttempt QueryAttemptCallback
 }
 
 func Query(server net.IP, msg Message) (Message, error) {
@@ -97,6 +100,22 @@ func QueryServersContext(ctx context.Context, servers []net.IP,
 				return
 			default:
 			}
+			if opts.OnAttempt != nil {
+				switch opts.OnAttempt(server) {
+				case Ok:
+				case Abort:
+					select {
+					case results <- result{server: server, err: ErrQueryAborted}:
+					case <-ctx.Done():
+					}
+					cancel()
+					return
+				case TryNext:
+					continue
+				default:
+					continue
+				}
+			}
 
 			wg.Add(1)
 			go func(server net.IP) {
@@ -113,6 +132,10 @@ func QueryServersContext(ctx context.Context, servers []net.IP,
 	var lastErr error
 	for result := range results {
 		if result.err != nil {
+			if errors.Is(result.err, ErrQueryAborted) {
+				cancel()
+				return Message{}, ErrQueryAborted
+			}
 			lastErr = result.err
 			continue
 		}
