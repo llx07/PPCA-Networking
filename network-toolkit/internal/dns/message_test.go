@@ -171,7 +171,7 @@ func TestRDataTypes(t *testing.T) {
 	mxRData := binary.BigEndian.AppendUint16(nil, 10)
 	mxRData = append(mxRData, dnsName("mail", "example", "com")...)
 
-	data := dnsHeader(0x1234, 0x8180, 0, 6, 0, 0)
+	data := dnsHeader(0x1234, 0x8180, 0, 7, 0, 0)
 	data = append(data, wireRR(dnsName("a", "example", "com"), A, ClassIN, 60, []byte{192, 0, 2, 1})...)
 	data = append(data, wireRR(dnsName("aaaa", "example", "com"), AAAA, ClassIN, 60,
 		net.ParseIP("2001:db8::1").To16())...)
@@ -179,6 +179,8 @@ func TestRDataTypes(t *testing.T) {
 		dnsName("target", "example", "com"))...)
 	data = append(data, wireRR(dnsName("example", "com"), NS, ClassIN, 60,
 		dnsName("ns1", "example", "com"))...)
+	data = append(data, wireRR(dnsName("1", "2", "0", "192", "in-addr", "arpa"), PTR, ClassIN, 60,
+		dnsName("ptr", "example", "com"))...)
 	data = append(data, wireRR(dnsName("example", "com"), MX, ClassIN, 60, mxRData)...)
 	data = append(data, wireRR(dnsName("example", "com"), SOA, ClassIN, 60, soaRData)...)
 
@@ -198,7 +200,10 @@ func TestRDataTypes(t *testing.T) {
 	if msg.Answers[3].RData != "ns1.example.com." {
 		t.Fatalf("NS RData = %#v", msg.Answers[3].RData)
 	}
-	if mx := msg.Answers[4].RData.(MXData); mx.Preference != 10 || mx.Exchange != "mail.example.com." {
+	if msg.Answers[4].RData != "ptr.example.com." {
+		t.Fatalf("PTR RData = %#v", msg.Answers[4].RData)
+	}
+	if mx := msg.Answers[5].RData.(MXData); mx.Preference != 10 || mx.Exchange != "mail.example.com." {
 		t.Fatalf("MX RData = %#v", mx)
 	}
 	wantSOA := SOAData{
@@ -210,7 +215,7 @@ func TestRDataTypes(t *testing.T) {
 		Expire:  4,
 		Minimum: 5,
 	}
-	if soa := msg.Answers[5].RData.(SOAData); soa != wantSOA {
+	if soa := msg.Answers[6].RData.(SOAData); soa != wantSOA {
 		t.Fatalf("SOA RData = %#v, want %#v", soa, wantSOA)
 	}
 
@@ -225,10 +230,13 @@ func TestRDataTypes(t *testing.T) {
 	if !parsed.Answers[1].RData.(net.IP).Equal(net.ParseIP("2001:db8::1")) {
 		t.Fatalf("round-trip AAAA RData = %#v", parsed.Answers[1].RData)
 	}
-	if mx := parsed.Answers[4].RData.(MXData); mx.Preference != 10 || mx.Exchange != "mail.example.com." {
+	if parsed.Answers[4].RData != "ptr.example.com." {
+		t.Fatalf("round-trip PTR RData = %#v", parsed.Answers[4].RData)
+	}
+	if mx := parsed.Answers[5].RData.(MXData); mx.Preference != 10 || mx.Exchange != "mail.example.com." {
 		t.Fatalf("round-trip MX RData = %#v", mx)
 	}
-	if soa := parsed.Answers[5].RData.(SOAData); soa != wantSOA {
+	if soa := parsed.Answers[6].RData.(SOAData); soa != wantSOA {
 		t.Fatalf("round-trip SOA RData = %#v, want %#v", soa, wantSOA)
 	}
 }

@@ -167,7 +167,7 @@ func parseRData(data []byte, rrStart, rdataStart int, typ Type, raw []byte) (any
 			return nil, errors.New("AAAA record data length must be 16")
 		}
 		return net.IP(append([]byte(nil), raw...)), nil
-	case CNAME, NS:
+	case CNAME, NS, PTR:
 		_, name, err := parseName(data, rdataStart, 0)
 		if err != nil {
 			return nil, err
@@ -349,7 +349,7 @@ func marshalRData(typ Type, rdata any) ([]byte, error) {
 			return nil, errors.New("AAAA record data must be IPv6")
 		}
 		return append([]byte(nil), ip...), nil
-	case CNAME, NS:
+	case CNAME, NS, PTR:
 		name, ok := rdata.(string)
 		if !ok {
 			return nil, errors.New("domain record data must be string")
