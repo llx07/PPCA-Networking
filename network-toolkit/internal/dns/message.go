@@ -300,16 +300,53 @@ func Unmarshal(data []byte) (Message, error) {
 	return msg, nil
 }
 
-func marshalName(name string) ([]byte, error) {
+type messageEncoder struct {
+	nameOffsets map[string]int
+}
+
+func newMessageEncoder() *messageEncoder {
+	return &messageEncoder{nameOffsets: make(map[string]int)}
+}
+
+func splitName(name string) ([]string, error) {
 	name = strings.TrimSuffix(name, ".")
 	if name == "" {
-		return []byte{0}, nil
+		return nil, nil
 	}
-
-	var data []byte
-	for _, label := range strings.Split(name, ".") {
+	labels := strings.Split(name, ".")
+	for _, label := range labels {
 		if len(label) == 0 || len(label) > 63 {
 			return nil, errors.New("invalid DNS label")
+		}
+	}
+	return labels, nil
+}
+
+func suffixKey(labels []string, i int) string {
+	return strings.Join(labels[i:], ".") + "."
+}
+
+func (e *messageEncoder) appendName(data []byte, name string) ([]byte, error) {
+	labels, err := splitName(name)
+	if err != nil {
+		return nil, err
+	}
+	if len(labels) == 0 {
+		return append(data, 0), nil
+	}
+
+	for i, label := range labels {
+		suffix := suffixKey(labels, i)
+		if offset, ok := e.nameOffsets[suffix]; ok {
+			if offset > 0x3fff {
+				return nil, errors.New("DNS compression pointer offset too large")
+			}
+			ptr := 0xc000 | uint16(offset)
+			data = binary.BigEndian.AppendUint16(data, ptr)
+			return data, nil
+		}
+		if len(data) <= 0x3fff {
+			e.nameOffsets[suffix] = len(data)
 		}
 		data = append(data, byte(len(label)))
 		data = append(data, label...)
@@ -317,8 +354,8 @@ func marshalName(name string) ([]byte, error) {
 	return append(data, 0), nil
 }
 
-func marshalQuestion(q Question) ([]byte, error) {
-	data, err := marshalName(q.Name)
+func (e *messageEncoder) appendQuestion(data []byte, q Question) ([]byte, error) {
+	data, err := e.appendName(data, q.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +364,7 @@ func marshalQuestion(q Question) ([]byte, error) {
 	return data, nil
 }
 
-func marshalRData(typ Type, rdata any) ([]byte, error) {
+func (e *messageEncoder) appendRData(data []byte, typ Type, rdata any) ([]byte, error) {
 	switch typ {
 	case A:
 		ip, ok := rdata.(net.IP)
@@ -338,7 +375,7 @@ func marshalRData(typ Type, rdata any) ([]byte, error) {
 		if ip == nil {
 			return nil, errors.New("A record data must be IPv4")
 		}
-		return append([]byte(nil), ip...), nil
+		return append(data, ip...), nil
 	case AAAA:
 		ip, ok := rdata.(net.IP)
 		if !ok {
@@ -348,38 +385,33 @@ func marshalRData(typ Type, rdata any) ([]byte, error) {
 		if ip == nil || ip.To4() != nil {
 			return nil, errors.New("AAAA record data must be IPv6")
 		}
-		return append([]byte(nil), ip...), nil
+		return append(data, ip...), nil
 	case CNAME, NS, PTR:
 		name, ok := rdata.(string)
 		if !ok {
 			return nil, errors.New("domain record data must be string")
 		}
-		return marshalName(name)
+		return e.appendName(data, name)
 	case MX:
 		mx, ok := rdata.(MXData)
 		if !ok {
 			return nil, errors.New("MX record data must be MXData")
 		}
-		data := binary.BigEndian.AppendUint16(nil, mx.Preference)
-		name, err := marshalName(mx.Exchange)
-		if err != nil {
-			return nil, err
-		}
-		return append(data, name...), nil
+		data = binary.BigEndian.AppendUint16(data, mx.Preference)
+		return e.appendName(data, mx.Exchange)
 	case SOA:
 		soa, ok := rdata.(SOAData)
 		if !ok {
 			return nil, errors.New("SOA record data must be SOAData")
 		}
-		data, err := marshalName(soa.MName)
+		data, err := e.appendName(data, soa.MName)
 		if err != nil {
 			return nil, err
 		}
-		rname, err := marshalName(soa.RName)
+		data, err = e.appendName(data, soa.RName)
 		if err != nil {
 			return nil, err
 		}
-		data = append(data, rname...)
 		data = binary.BigEndian.AppendUint32(data, soa.Serial)
 		data = binary.BigEndian.AppendUint32(data, soa.Refresh)
 		data = binary.BigEndian.AppendUint32(data, soa.Retry)
@@ -391,28 +423,30 @@ func marshalRData(typ Type, rdata any) ([]byte, error) {
 		if !ok {
 			return nil, errors.New("unknown record data must be []byte")
 		}
-		return append([]byte(nil), raw...), nil
+		return append(data, raw...), nil
 	}
 }
 
-func marshalRR(rr RR) ([]byte, error) {
-	data, err := marshalName(rr.Name)
+func (e *messageEncoder) appendRR(data []byte, rr RR) ([]byte, error) {
+	data, err := e.appendName(data, rr.Name)
 	if err != nil {
 		return nil, err
 	}
 
-	rdata, err := marshalRData(rr.Type, rr.RData)
-	if err != nil {
-		return nil, err
-	}
-	if len(rdata) > 0xffff {
-		return nil, errors.New("RR data too long")
-	}
 	data = binary.BigEndian.AppendUint16(data, uint16(rr.Type))
 	data = binary.BigEndian.AppendUint16(data, uint16(rr.Class))
 	data = binary.BigEndian.AppendUint32(data, rr.TTL)
-	data = binary.BigEndian.AppendUint16(data, uint16(len(rdata)))
-	data = append(data, rdata...)
+	rdLengthOffset := len(data)
+	data = binary.BigEndian.AppendUint16(data, 0)
+	rdataStart := len(data)
+	data, err = e.appendRData(data, rr.Type, rr.RData)
+	if err != nil {
+		return nil, err
+	}
+	if len(data)-rdataStart > 0xffff {
+		return nil, errors.New("RR data too long")
+	}
+	binary.BigEndian.PutUint16(data[rdLengthOffset:rdLengthOffset+2], uint16(len(data)-rdataStart))
 	return data, nil
 }
 
@@ -453,33 +487,34 @@ func (m Message) Marshal() ([]byte, error) {
 	binary.BigEndian.PutUint16(data[8:10], uint16(len(m.Authorities)))
 	binary.BigEndian.PutUint16(data[10:12], uint16(len(m.Additionals)))
 
+	encoder := newMessageEncoder()
 	for _, q := range m.Questions {
-		encoded, err := marshalQuestion(q)
+		var err error
+		data, err = encoder.appendQuestion(data, q)
 		if err != nil {
 			return nil, err
 		}
-		data = append(data, encoded...)
 	}
 	for _, rr := range m.Answers {
-		encoded, err := marshalRR(rr)
+		var err error
+		data, err = encoder.appendRR(data, rr)
 		if err != nil {
 			return nil, err
 		}
-		data = append(data, encoded...)
 	}
 	for _, rr := range m.Authorities {
-		encoded, err := marshalRR(rr)
+		var err error
+		data, err = encoder.appendRR(data, rr)
 		if err != nil {
 			return nil, err
 		}
-		data = append(data, encoded...)
 	}
 	for _, rr := range m.Additionals {
-		encoded, err := marshalRR(rr)
+		var err error
+		data, err = encoder.appendRR(data, rr)
 		if err != nil {
 			return nil, err
 		}
-		data = append(data, encoded...)
 	}
 
 	return data, nil

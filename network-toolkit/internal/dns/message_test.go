@@ -1,6 +1,7 @@
 package dns
 
 import (
+	"bytes"
 	"encoding/binary"
 	"net"
 	"reflect"
@@ -119,6 +120,90 @@ func TestMarshalRoundTrip(t *testing.T) {
 	}
 	if !parsed.Additionals[0].RData.(net.IP).Equal(net.IPv4(192, 0, 2, 53)) {
 		t.Fatalf("additional RData = %#v", parsed.Additionals[0].RData)
+	}
+}
+
+func TestMarshalCompressesRepeatedNameSuffixes(t *testing.T) {
+	msg := Message{
+		ID: 0x1234,
+		Questions: []Question{{
+			Name:  "www.example.com.",
+			Type:  A,
+			Class: ClassIN,
+		}},
+		Answers: []RR{{
+			Name:  "www.example.com.",
+			Type:  A,
+			Class: ClassIN,
+			TTL:   60,
+			RData: net.IPv4(192, 0, 2, 1),
+		}},
+		Authorities: []RR{{
+			Name:  "example.com.",
+			Type:  NS,
+			Class: ClassIN,
+			TTL:   60,
+			RData: "ns1.example.com.",
+		}},
+	}
+
+	wire, err := msg.Marshal()
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+	if !bytes.Contains(wire, []byte{0xc0, 0x0c}) {
+		t.Fatalf("wire = %#v, want pointer to question name at offset 12", wire)
+	}
+	if !bytes.Contains(wire, []byte{0xc0, 0x10}) {
+		t.Fatalf("wire = %#v, want pointer to example.com suffix at offset 16", wire)
+	}
+
+	parsed, err := Unmarshal(wire)
+	if err != nil {
+		t.Fatalf("Unmarshal compressed wire failed: %v", err)
+	}
+	if parsed.Answers[0].Name != "www.example.com." {
+		t.Fatalf("answer name = %q", parsed.Answers[0].Name)
+	}
+	if parsed.Authorities[0].Name != "example.com." || parsed.Authorities[0].RData != "ns1.example.com." {
+		t.Fatalf("authority = %+v", parsed.Authorities[0])
+	}
+}
+
+func TestMarshalCompressesRDataNames(t *testing.T) {
+	msg := Message{
+		ID: 0x1234,
+		Answers: []RR{
+			{Name: "example.com.", Type: MX, Class: ClassIN, TTL: 60, RData: MXData{Preference: 10, Exchange: "mail.example.com."}},
+			{Name: "example.com.", Type: SOA, Class: ClassIN, TTL: 60, RData: SOAData{
+				MName:   "ns1.example.com.",
+				RName:   "hostmaster.example.com.",
+				Serial:  1,
+				Refresh: 2,
+				Retry:   3,
+				Expire:  4,
+				Minimum: 5,
+			}},
+		},
+	}
+
+	wire, err := msg.Marshal()
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+	if got := bytes.Count(wire, []byte{0xc0, 0x0c}); got < 3 {
+		t.Fatalf("pointer count to example.com. = %d, want at least 3 in owner and RDATA names; wire = %#v", got, wire)
+	}
+
+	parsed, err := Unmarshal(wire)
+	if err != nil {
+		t.Fatalf("Unmarshal compressed RData failed: %v", err)
+	}
+	if mx := parsed.Answers[0].RData.(MXData); mx.Exchange != "mail.example.com." {
+		t.Fatalf("MX RData = %#v", mx)
+	}
+	if soa := parsed.Answers[1].RData.(SOAData); soa.MName != "ns1.example.com." || soa.RName != "hostmaster.example.com." {
+		t.Fatalf("SOA RData = %#v", soa)
 	}
 }
 
