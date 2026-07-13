@@ -9,9 +9,15 @@ import (
 	"time"
 )
 
+const (
+	upstreamDialTimeout     = 10 * time.Second
+	serverReadHeaderTimeout = 10 * time.Second
+	serverIdleTimeout       = 60 * time.Second
+)
+
 var transport = &http.Transport{
 	DialContext: (&net.Dialer{
-		Timeout:   10 * time.Second,
+		Timeout:   upstreamDialTimeout,
 		KeepAlive: 30 * time.Second,
 	}).DialContext,
 }
@@ -22,8 +28,8 @@ func main() {
 
 		Handler: http.HandlerFunc(handleProxy),
 
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		ReadHeaderTimeout: serverReadHeaderTimeout,
+		IdleTimeout:       serverIdleTimeout,
 	}
 
 	log.Println("proxy listening on http://127.0.0.1:8080")
@@ -100,7 +106,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	upstreamConn, err := net.DialTimeout(
 		"tcp",
 		target,
-		10*time.Second,
+		upstreamDialTimeout,
 	)
 	if err != nil {
 		http.Error(
