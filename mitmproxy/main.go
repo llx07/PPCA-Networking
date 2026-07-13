@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"log"
 	"net"
@@ -75,6 +76,8 @@ func handleHTTP(w http.ResponseWriter, r *http.Request) {
 	outReq.Host = r.URL.Host
 
 	removeHopByHopHeaders(outReq.Header)
+	// Let http.Transport request gzip and transparently decompress the response.
+	outReq.Header.Del("Accept-Encoding")
 
 	resp, err := transport.RoundTrip(outReq)
 	if err != nil {
@@ -94,9 +97,11 @@ func handleHTTP(w http.ResponseWriter, r *http.Request) {
 	copyHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 
-	if _, err := io.Copy(w, resp.Body); err != nil {
+	var responseBody bytes.Buffer
+	if _, err := io.Copy(w, io.TeeReader(resp.Body, &responseBody)); err != nil {
 		log.Printf("copy response body failed: %v", err)
 	}
+	log.Printf("HTTP response body:\n%s", responseBody.Bytes())
 }
 
 func handleConnect(w http.ResponseWriter, r *http.Request) {
