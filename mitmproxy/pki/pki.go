@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-func genCA() {
+func GenCA() {
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 
 	if err != nil {
@@ -68,7 +68,7 @@ func genCA() {
 	}
 }
 
-func loadCA() (*x509.Certificate, crypto.Signer, error) {
+func LoadCA() (*x509.Certificate, crypto.Signer, error) {
 	certPEM, err := os.ReadFile("ca.crt")
 	if err != nil {
 		return nil, nil, fmt.Errorf("read CA certificate: %w", err)
@@ -104,7 +104,7 @@ func loadCA() (*x509.Certificate, crypto.Signer, error) {
 	return cert, signer, nil
 }
 
-func generateLeafCertificate(host string, caCert *x509.Certificate, caKey crypto.Signer) (*tls.Certificate, error) {
+func GenerateLeafCertificate(host string, caCert *x509.Certificate, caKey crypto.Signer) (*tls.Certificate, error) {
 	if caCert == nil || caKey == nil {
 		return nil, fmt.Errorf("CA certificate and private key are required")
 	}
