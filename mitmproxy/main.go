@@ -74,15 +74,7 @@ func handleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	outReq := r.Clone(r.Context())
-	outReq.RequestURI = ""
-	outReq.Host = r.URL.Host
-
-	removeHopByHopHeaders(outReq.Header)
-	// Let http.Transport request gzip and transparently decompress the response.
-	outReq.Header.Del("Accept-Encoding")
-
-	resp, err := transport.RoundTrip(outReq)
+	resp, err := roundTrip(r, r.URL.Scheme, r.URL.Host)
 	if err != nil {
 		log.Printf("upstream request failed: %v", err)
 
@@ -95,8 +87,6 @@ func handleHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
-	removeHopByHopHeaders(resp.Header)
-
 	copyHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 
@@ -105,6 +95,36 @@ func handleHTTP(w http.ResponseWriter, r *http.Request) {
 		log.Printf("copy response body failed: %v", err)
 	}
 	log.Printf("HTTP response body:\n%s", responseBody.Bytes())
+}
+
+func modifyResponse(req *http.Request, resp *http.Response) error {
+	resp.Header.Set("X-MITM-Proxy", "enabled")
+	return nil
+}
+
+func roundTrip(inReq *http.Request, scheme string, authority string) (*http.Response, error) {
+	outReq := inReq.Clone(inReq.Context())
+	outReq.RequestURI = ""
+	outReq.URL.Scheme = scheme
+	outReq.URL.Host = authority
+	outReq.Host = authority
+
+	removeHopByHopHeaders(outReq.Header)
+	// Let http.Transport request gzip and transparently decompress the response.
+	outReq.Header.Del("Accept-Encoding")
+
+	resp, err := transport.RoundTrip(outReq)
+	if err != nil {
+		return nil, err
+	}
+	removeHopByHopHeaders(resp.Header)
+
+	if err := modifyResponse(outReq, resp); err != nil {
+		resp.Body.Close()
+		return nil, err
+	}
+
+	return resp, nil
 }
 
 func handleConnect(w http.ResponseWriter, r *http.Request) {
