@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/tls"
 	"io"
 	"log"
+	"mitmproxy/pki"
 	"net"
 	"net/http"
 	"strings"
@@ -108,20 +111,24 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	target := r.Host
 	log.Printf("CONNECT %s", target)
 
-	upstreamConn, err := net.DialTimeout(
-		"tcp",
-		target,
-		upstreamDialTimeout,
-	)
+	caCert, caKey, err := pki.LoadCA()
 	if err != nil {
 		http.Error(
 			w,
-			"failed to connect target",
+			"failed to load CA",
 			http.StatusBadGateway,
 		)
 		return
 	}
-	defer upstreamConn.Close()
+	leafCert, err := pki.GenerateLeafCertificate(target, caCert, caKey)
+	if err != nil {
+		http.Error(
+			w,
+			"failed to generate leaf certificate",
+			http.StatusBadGateway,
+		)
+		return
+	}
 
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
@@ -149,18 +156,57 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	done := make(chan struct{}, 2)
+	tlsConn := tls.Server(&bufferedConn{Conn: clientConn, reader: buffered.Reader}, &tls.Config{
+		Certificates: []tls.Certificate{*leafCert},
+		NextProtos:   []string{"http/1.1"},
+	})
+	defer tlsConn.Close()
 
-	go func() {
-		_, _ = io.Copy(upstreamConn, buffered)
-		done <- struct{}{}
-	}()
-	go func() {
-		_, _ = io.Copy(clientConn, upstreamConn)
-		done <- struct{}{}
-	}()
+	if err := tlsConn.Handshake(); err != nil {
+		log.Printf("TLS handshake failed: %v", err)
+		return
+	}
 
-	<-done
+	request, err := http.ReadRequest(bufio.NewReader(tlsConn))
+	if err != nil {
+		log.Printf("read tunneled HTTP request failed: %v", err)
+		return
+	}
+	defer request.Body.Close()
+
+	const body = `<html>
+<head>
+<title> Example Page </title>
+</head>
+<body>
+<h1> Hello, World! </h1>
+<p> This is an example of an HTTP response. </p>
+</body>
+</html>`
+
+	response := &http.Response{
+		StatusCode:    http.StatusOK,
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        make(http.Header),
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+		Close:         true,
+	}
+	response.Header.Set("Content-Type", "text/html; charset=utf-8")
+	response.Header.Set("Connection", "close")
+	if err := response.Write(tlsConn); err != nil {
+		log.Printf("write tunneled HTTP response failed: %v", err)
+	}
+}
+
+type bufferedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (conn *bufferedConn) Read(p []byte) (int, error) {
+	return conn.reader.Read(p)
 }
 
 func copyHeaders(dst, src http.Header) {
