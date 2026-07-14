@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/tls"
+	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"mitmproxy/pki"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -99,6 +102,69 @@ func handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 func modifyResponse(req *http.Request, resp *http.Response) error {
 	resp.Header.Set("X-MITM-Proxy", "enabled")
+	err := modifyGPAScoreResponse(req, resp)
+	if err != nil {
+		return err
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.ContentLength = int64(len(body))
+	resp.Header.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+
+	return nil
+}
+
+func modifyGPAScoreResponse(req *http.Request, resp *http.Response) error {
+	if req.URL.Hostname() != "i.sjtu.edu.cn" ||
+		req.URL.Path != "/cjcx/cjcx_cxXsgrcj.html" ||
+		req.Method != http.MethodPost {
+		return nil
+	}
+	query := req.URL.Query()
+	if query.Get("doType") != "query" {
+		return nil
+	}
+	if resp.Header.Get("Content-Type") != "application/json;charset=UTF-8" {
+		return nil
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+
+	var data map[string]any
+	if err := json.Unmarshal(body, &data); err != nil {
+		return err
+	}
+	items, ok := data["items"].([]any)
+	if !ok {
+		return errors.New("No key items in data found")
+	}
+	for _, value := range items {
+		item, ok := value.(map[string]any)
+		if !ok {
+			continue
+		}
+		item["bfzcj"] = "100"
+		item["cj"] = "100"
+		item["jd"] = "4.30"
+	}
+
+	body, err = json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+
 	return nil
 }
 
