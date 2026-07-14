@@ -130,6 +130,23 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	serverName := target
+	if host, _, err := net.SplitHostPort(target); err == nil {
+		serverName = host
+	}
+	serverName = strings.Trim(serverName, "[]")
+
+	upstreamConn, err := (&net.Dialer{Timeout: upstreamDialTimeout}).DialContext(r.Context(), "tcp", target)
+	if err != nil {
+		http.Error(
+			w,
+			"failed to connect target",
+			http.StatusBadGateway,
+		)
+		return
+	}
+	defer upstreamConn.Close()
+
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(
@@ -162,42 +179,36 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	})
 	defer tlsConn.Close()
 
+	upstreamTLSConn := tls.Client(upstreamConn, &tls.Config{
+		ServerName: serverName,
+		NextProtos: []string{"http/1.1"},
+	})
+	defer upstreamTLSConn.Close()
+
+	upstreamHandshake := make(chan error, 1)
+	go func() {
+		upstreamHandshake <- upstreamTLSConn.Handshake()
+	}()
+
 	if err := tlsConn.Handshake(); err != nil {
 		log.Printf("TLS handshake failed: %v", err)
 		return
 	}
 
-	request, err := http.ReadRequest(bufio.NewReader(tlsConn))
-	if err != nil {
-		log.Printf("read tunneled HTTP request failed: %v", err)
+	if err := <-upstreamHandshake; err != nil {
+		log.Printf("upstream TLS handshake failed: %v", err)
 		return
 	}
-	defer request.Body.Close()
-
-	const body = `<html>
-<head>
-<title> Example Page </title>
-</head>
-<body>
-<h1> Hello, World! </h1>
-<p> This is an example of an HTTP response. </p>
-</body>
-</html>`
-
-	response := &http.Response{
-		StatusCode:    http.StatusOK,
-		ProtoMajor:    1,
-		ProtoMinor:    1,
-		Header:        make(http.Header),
-		Body:          io.NopCloser(strings.NewReader(body)),
-		ContentLength: int64(len(body)),
-		Close:         true,
-	}
-	response.Header.Set("Content-Type", "text/html; charset=utf-8")
-	response.Header.Set("Connection", "close")
-	if err := response.Write(tlsConn); err != nil {
-		log.Printf("write tunneled HTTP response failed: %v", err)
-	}
+	done := make(chan struct{}, 2)
+	go func() {
+		_, _ = io.Copy(upstreamTLSConn, tlsConn)
+		done <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(tlsConn, upstreamTLSConn)
+		done <- struct{}{}
+	}()
+	<-done
 }
 
 type bufferedConn struct {
