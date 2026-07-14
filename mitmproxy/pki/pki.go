@@ -153,10 +153,14 @@ func generateLeafCertificate(host string, caCert *x509.Certificate, caKey crypto
 	if err != nil {
 		return nil, fmt.Errorf("sign leaf certificate: %w", err)
 	}
+	parsedLeafCert, err := x509.ParseCertificate(leafDER)
+	if err != nil {
+		return nil, fmt.Errorf("parse leaf certificate: %w", err)
+	}
 
 	return &tls.Certificate{
 		Certificate: [][]byte{leafDER},
 		PrivateKey:  leafKey,
-		Leaf:        leafCert,
+		Leaf:        parsedLeafCert,
 	}, nil
 }
