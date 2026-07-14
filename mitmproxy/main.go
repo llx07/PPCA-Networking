@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math/big"
 	"mitmproxy/pki"
 	"net"
 	"net/http"
@@ -157,6 +158,12 @@ func modifyGPAScoreResponse(req *http.Request, resp *http.Response) error {
 		item["bfzcj"] = "100"
 		item["cj"] = "100"
 		item["jd"] = "4.30"
+		if xf, ok := item["xf"].(string); ok {
+			if credit, ok := new(big.Rat).SetString(xf); ok {
+				xfjd := new(big.Rat).Mul(credit, big.NewRat(43, 10))
+				item["xfjd"] = xfjd.FloatString(2)
+			}
+		}
 	}
 
 	body, err = json.Marshal(data)
